@@ -1,62 +1,67 @@
 # Python
 __pycache__/
-*.pyc
-venv/
-env/
-
-# Node
-node_modules/
-
-# Environment
-.env
-.env.*
-
-# PostgreSQL
-backend/pg_local/
-
-# Logs
-*.log
-
-# Cache
-.cache/
+*.py[cod]
+*$py.class
+*.egg-info/
 .pytest_cache/
-
+.coverage
+coverage.xml
+htmlcov/
 
 # Virtual environments
 .venv/
 venv/
+env/
 backend/.venv/
-
-# Python
-__pycache__/
-*.pyc
 
 # Node
 node_modules/
+frontend/build/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+backend/nse_cookies.json
+backend/fii_cache.json
+backend/fetchers/fii_cache.json
 
 # PostgreSQL
 backend/pg_local/
 
-# Environment
-.env
-.env.*
-
-# Logs
+# Logs & Temp
 *.log
+*.tmp
+*.bak
 
-# AI agent files
+# Linter, Static Analysis & Debug Dumps
+bandit_results.json
+bandit_ruff.json
+ble001_summary.txt
+ble_main.txt
+ruff_unused_imports.txt
+debug_signal_report.csv
+test.json
+*.xlsx
+backend/*_report.csv
+backend/database_health_report.json
+backend/requirements_utf8.txt
+query.sql
+backend/yfinance/
+backend/endpoint_test_summary.json
+backend/backend/
+
+# Cache
+.cache/
+
+# IDE & AI agent files
+.vscode/
+.idea/
 .agents/
 
-# GitHub Actions
-.github/
-
-# Project reports and audit documentation
-ALPHA_DISCOVERY.md
-ALPHA_VERIFICATION_REPORT.md
-API_AUDIT_REPORT.md
-API_REFERENCE.md
-API_CONTRACT_VALIDATION.md
-API_VERIFICATION_REPORT.md
-ARCHITECTURE_CONSISTENCY.md
-BACKEND_DEBUG_AUDIT.md
-CACHE_ARCHITECTURE.md
+# Project reports and audit documentation (root & backend top-level; keep README.md, docs/, reports/)
+/*.md
+!README.md
+!CONTRIBUTING.md
+!LICENSE.md
+backend/*.md

@@ -1,1 +1,272 @@
-"""\nWealthQuant Backtest & Walk Forward Validation runner.\nExecutes rolling validation splits, performs Monte Carlo edge testing,\nand saves results to PostgreSQL.\n"""\n\nimport argparse\nimport asyncio\nimport logging\nimport os\nimport sys\nfrom datetime import datetime, timedelta, timezone\n\nimport pandas as pd\n\nimport yfinance as yf\n\n# Ensure path includes backend so we can import packages\nsys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))\n\nfrom pipeline.db import pipeline_db\nfrom pipeline.validation import WalkForwardValidator\n\n# Configure logging\nlogging.basicConfig(\n    level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"\n)\nlogger = logging.getLogger("run_backtest_validation")\n\n\ndef map_yf_symbol(symbol: str) -> str:\n    """map_yf_symbol function.\n\n    Args:\n        symbol (Any): Parameter symbol.\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = map_yf_symbol()\n    """\n    s = symbol.upper()\n    if s == "NIFTY":\n        return "^NSEI"\n    if s == "BANKNIFTY":\n        return "^NSEBANK"\n    return s\n\n\nasync def get_ohlcv_data(symbol: str, timeframe: str) -> pd.DataFrame:\n    """\n    Retrieves OHLCV data from PostgreSQL database or falls back to downloading\n    directly from yfinance.\n    """\n    symbol = symbol.upper()\n\n    # 1. Try to load from database first\n    end_date = datetime.now(timezone.utc)\n    start_date = end_date - timedelta(days=730)  # 2 years lookback\n\n    df = pd.DataFrame()\n    if pipeline_db.is_connected:\n        try:\n            logger.info(f"Checking database for historical data of {symbol}...")\n            df = await pipeline_db.get_ohlcv(symbol, timeframe, start_date, end_date)\n        except Exception as e:\n            logger.warning(f"Error loading from database: {e}")\n\n    # 2. Fallback: Download via yfinance if database has no records\n    if df.empty:\n        yf_sym = map_yf_symbol(symbol)\n        period = "2y" if timeframe == "1d" else "60d"\n        logger.info(\n            f"No records found in database. Downloading {yf_sym} ({timeframe}) from yfinance..."\n        )\n        try:\n            raw_df = yf.download(\n                yf_sym,\n                period=period,\n                interval=timeframe,\n                auto_adjust=True,\n                progress=False,\n            )\n            if not raw_df.empty:\n                # Clean columns\n                if isinstance(raw_df.columns, pd.MultiIndex):\n                    for i in range(raw_df.columns.nlevels):\n                        if "Close" in raw_df.columns.get_level_values(i):\n                            raw_df.columns = raw_df.columns.get_level_values(i)\n                            break\n                    else:\n                        raw_df.columns = raw_df.columns.get_level_values(0)\n\n                # Lowercase columns to match database schema expectations\n                df = pd.DataFrame(index=raw_df.index)\n                df["open"] = raw_df["Open"].astype(float)\n                df["high"] = raw_df["High"].astype(float)\n                df["low"] = raw_df["Low"].astype(float)\n                df["close"] = raw_df["Close"].astype(float)\n                df["volume"] = raw_df["Volume"].astype(float)\n\n                # If connected, upload this history to database for future speed\n                if pipeline_db.is_connected:\n                    records = []\n                    for dt, row in df.iterrows():\n                        dt_obj = (\n                            dt.to_pydatetime() if hasattr(dt, "to_pydatetime") else dt\n                        )\n                        if dt_obj.tzinfo is None:\n                            dt_obj = dt_obj.replace(tzinfo=timezone.utc)\n\n                        records.append(\n                            {\n                                "symbol": symbol,\n                                "timestamp": dt_obj,\n                                "timeframe": timeframe,\n                                "open": row["open"],\n                                "high": row["high"],\n                                "low": row["low"],\n                                "close": row["close"],\n                                "volume": int(row["volume"]),\n                            }\n                        )\n                    await pipeline_db.insert_ohlcv_batch(records)\n                    logger.info(f"Uploaded {len(records)} records to database.")\n        except Exception as e:\n            logger.error(f"Failed to download history from yfinance: {e}")\n\n    return df\n\n\nasync def main():\n    """main function.\n\n    Args:\n        None\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = main()\n    """\n    parser = argparse.ArgumentParser(\n        description="WealthQuant Backtesting & Validation Command Line Interface."\n    )\n    parser.add_argument(\n        "--symbol", default="NIFTY", help="Symbol to validate (default: NIFTY)"\n    )\n    parser.add_argument(\n        "--timeframe",\n        default="15m",\n        choices=["15m", "1h", "1d"],\n        help="Timeframe (default: 15m)",\n    )\n    parser.add_argument(\n        "--capital",\n        type=float,\n        default=10000000.0,\n        help="Initial capital (default: 10,000,000 INR)",\n    )\n\n    parser.add_argument(\n        "--folds", type=int, default=4, help="Number of rolling folds (default: 4)"\n    )\n    parser.add_argument(\n        "--train_bars",\n        type=int,\n        default=500,\n        help="Folds training window bars (default: 500)",\n    )\n    parser.add_argument(\n        "--test_bars",\n        type=int,\n        default=100,\n        help="Folds testing window bars (default: 100)",\n    )\n    parser.add_argument(\n        "--order_type",\n        default="INTRADAY",\n        choices=["INTRADAY", "DELIVERY"],\n        help="Transaction costs type (default: INTRADAY)",\n    )\n    parser.add_argument(\n        "--kelly_cap",\n        type=float,\n        default=0.10,\n        help="Enforced Kelly sizing cap (default: 10%)",\n    )\n\n    args = parser.parse_args()\n\n    logger.info("Initializing database connection pool...")\n    # Initialize connection to PostgreSQL\n    await pipeline_db.init_pool()\n\n    # Load OHLCV\n    df = await get_ohlcv_data(args.symbol, args.timeframe)\n    if df.empty:\n        logger.error(f"Failed to retrieve OHLCV history for {args.symbol}. Exiting.")\n        await pipeline_db.close()\n        sys.exit(1)\n\n    logger.info(f"Loaded {len(df)} bars of historical prices.")\n\n    # 1. Run Walk Forward Validation Folds\n    validator = WalkForwardValidator(\n        initial_capital=args.capital,\n        order_type=args.order_type,\n        kelly_cap=args.kelly_cap,\n    )\n\n    wfw_res = await validator.run_walk_forward(\n        df,\n        symbol=args.symbol,\n        timeframe=args.timeframe,\n        train_bars=args.train_bars,\n        test_bars=args.test_bars,\n        n_folds=args.folds,\n    )\n\n    # 2. Run Monte Carlo Simulation on out-of-sample trades\n    logger.info("Executing Monte Carlo Bootstrap simulations...")\n    mc_res = validator.run_monte_carlo(\n        wfw_res["trades_pnl"], n_simulations=500, ruin_threshold_pct=0.30\n    )\n\n    # 3. Print Results Summary Report\n    print("\n" + "=" * 80)\n    print("               WEALTHQUANT STABILITY & EDGE VALIDATION REPORT")\n    print("=" * 80)\n    print(f"Symbol:                   {args.symbol.upper()}")\n    print(f"Timeframe:                {args.timeframe}")\n    print(f"Rolling Validation Folds: {args.folds}")\n    print(f"Train/Test Window Size:   {args.train_bars} / {args.test_bars} bars")\n    print(f"Order Type / Sizing Cap:  {args.order_type} / {args.kelly_cap * 100}%")\n    print("-" * 80)\n    print(\n        f"OOS Return (Aggregated):  {wfw_res['metrics']['overall_return'] * 100:.2f}%"\n    )\n    print(\n        f"OOS Max Drawdown:         {wfw_res['metrics']['overall_max_drawdown'] * 100:.2f}%"\n    )\n    print(\n        f"OOS Target Accuracy:      {wfw_res['metrics']['overall_accuracy'] * 100:.2f}%"\n    )\n    print(f"OOS Target F1-Score:      {wfw_res['metrics']['overall_f1']:.4f}")\n    print("-" * 80)\n    print(f"Monte Carlo Simulations:  {mc_res['n_simulations']}")\n    print(f"Probability of Ruin (30%): {mc_res['probability_of_ruin'] * 100:.2f}%")\n    print(\n        f"Bootstrap Expected Tail Loss (CVaR 95%): {mc_res['expected_shortfall_95'] * 100:.2f}%"\n    )\n    print(f"Statistical Edge p-Value: {mc_res['p_value']:.4f}")\n    print(f"Edge Statistically Significant: {mc_res['statistically_significant']}")\n    print("=" * 80 + "\n")\n\n    # Close DB connection pool\n    await pipeline_db.close()\n\n\nif __name__ == "__main__":\n    if sys.platform == "win32":\n        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())\n    asyncio.run(main())
+﻿"""
+WealthQuant Backtest & Walk Forward Validation runner.
+Executes rolling validation splits, performs Monte Carlo edge testing,
+and saves results to PostgreSQL.
+"""
+
+import argparse
+import asyncio
+import logging
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+import pandas as pd
+
+import yfinance as yf
+
+# Ensure path includes backend so we can import packages
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from pipeline.db import pipeline_db
+from pipeline.validation import WalkForwardValidator
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
+)
+logger = logging.getLogger("run_backtest_validation")
+
+
+def map_yf_symbol(symbol: str) -> str:
+    """map_yf_symbol function.
+
+    Args:
+        symbol (Any): Parameter symbol.
+        
+    Returns:
+        Any: The computed result.
+        
+    Raises:
+        Exception: If the operation fails.
+        
+    Examples:
+        >>> result = map_yf_symbol()
+    """
+    s = symbol.upper()
+    if s == "NIFTY":
+        return "^NSEI"
+    if s == "BANKNIFTY":
+        return "^NSEBANK"
+    return s
+
+
+async def get_ohlcv_data(symbol: str, timeframe: str) -> pd.DataFrame:
+    """
+    Retrieves OHLCV data from PostgreSQL database or falls back to downloading
+    directly from yfinance.
+    """
+    symbol = symbol.upper()
+
+    # 1. Try to load from database first
+    end_date = datetime.now(timezone.utc)
+    start_date = end_date - timedelta(days=730)  # 2 years lookback
+
+    df = pd.DataFrame()
+    if pipeline_db.is_connected:
+        try:
+            logger.info(f"Checking database for historical data of {symbol}...")
+            df = await pipeline_db.get_ohlcv(symbol, timeframe, start_date, end_date)
+        except Exception as e:
+            logger.warning(f"Error loading from database: {e}")
+
+    # 2. Fallback: Download via yfinance if database has no records
+    if df.empty:
+        yf_sym = map_yf_symbol(symbol)
+        period = "2y" if timeframe == "1d" else "60d"
+        logger.info(
+            f"No records found in database. Downloading {yf_sym} ({timeframe}) from yfinance..."
+        )
+        try:
+            raw_df = yf.download(
+                yf_sym,
+                period=period,
+                interval=timeframe,
+                auto_adjust=True,
+                progress=False,
+            )
+            if not raw_df.empty:
+                # Clean columns
+                if isinstance(raw_df.columns, pd.MultiIndex):
+                    for i in range(raw_df.columns.nlevels):
+                        if "Close" in raw_df.columns.get_level_values(i):
+                            raw_df.columns = raw_df.columns.get_level_values(i)
+                            break
+                    else:
+                        raw_df.columns = raw_df.columns.get_level_values(0)
+
+                # Lowercase columns to match database schema expectations
+                df = pd.DataFrame(index=raw_df.index)
+                df["open"] = raw_df["Open"].astype(float)
+                df["high"] = raw_df["High"].astype(float)
+                df["low"] = raw_df["Low"].astype(float)
+                df["close"] = raw_df["Close"].astype(float)
+                df["volume"] = raw_df["Volume"].astype(float)
+
+                # If connected, upload this history to database for future speed
+                if pipeline_db.is_connected:
+                    records = []
+                    for dt, row in df.iterrows():
+                        dt_obj = (
+                            dt.to_pydatetime() if hasattr(dt, "to_pydatetime") else dt
+                        )
+                        if dt_obj.tzinfo is None:
+                            dt_obj = dt_obj.replace(tzinfo=timezone.utc)
+
+                        records.append(
+                            {
+                                "symbol": symbol,
+                                "timestamp": dt_obj,
+                                "timeframe": timeframe,
+                                "open": row["open"],
+                                "high": row["high"],
+                                "low": row["low"],
+                                "close": row["close"],
+                                "volume": int(row["volume"]),
+                            }
+                        )
+                    await pipeline_db.insert_ohlcv_batch(records)
+                    logger.info(f"Uploaded {len(records)} records to database.")
+        except Exception as e:
+            logger.error(f"Failed to download history from yfinance: {e}")
+
+    return df
+
+
+async def main():
+    """main function.
+
+    Args:
+        None
+        
+    Returns:
+        Any: The computed result.
+        
+    Raises:
+        Exception: If the operation fails.
+        
+    Examples:
+        >>> result = main()
+    """
+    parser = argparse.ArgumentParser(
+        description="WealthQuant Backtesting & Validation Command Line Interface."
+    )
+    parser.add_argument(
+        "--symbol", default="NIFTY", help="Symbol to validate (default: NIFTY)"
+    )
+    parser.add_argument(
+        "--timeframe",
+        default="15m",
+        choices=["15m", "1h", "1d"],
+        help="Timeframe (default: 15m)",
+    )
+    parser.add_argument(
+        "--capital",
+        type=float,
+        default=10000000.0,
+        help="Initial capital (default: 10,000,000 INR)",
+    )
+
+    parser.add_argument(
+        "--folds", type=int, default=4, help="Number of rolling folds (default: 4)"
+    )
+    parser.add_argument(
+        "--train_bars",
+        type=int,
+        default=500,
+        help="Folds training window bars (default: 500)",
+    )
+    parser.add_argument(
+        "--test_bars",
+        type=int,
+        default=100,
+        help="Folds testing window bars (default: 100)",
+    )
+    parser.add_argument(
+        "--order_type",
+        default="INTRADAY",
+        choices=["INTRADAY", "DELIVERY"],
+        help="Transaction costs type (default: INTRADAY)",
+    )
+    parser.add_argument(
+        "--kelly_cap",
+        type=float,
+        default=0.10,
+        help="Enforced Kelly sizing cap (default: 10%)",
+    )
+
+    args = parser.parse_args()
+
+    logger.info("Initializing database connection pool...")
+    # Initialize connection to PostgreSQL
+    await pipeline_db.init_pool()
+
+    # Load OHLCV
+    df = await get_ohlcv_data(args.symbol, args.timeframe)
+    if df.empty:
+        logger.error(f"Failed to retrieve OHLCV history for {args.symbol}. Exiting.")
+        await pipeline_db.close()
+        sys.exit(1)
+
+    logger.info(f"Loaded {len(df)} bars of historical prices.")
+
+    # 1. Run Walk Forward Validation Folds
+    validator = WalkForwardValidator(
+        initial_capital=args.capital,
+        order_type=args.order_type,
+        kelly_cap=args.kelly_cap,
+    )
+
+    wfw_res = await validator.run_walk_forward(
+        df,
+        symbol=args.symbol,
+        timeframe=args.timeframe,
+        train_bars=args.train_bars,
+        test_bars=args.test_bars,
+        n_folds=args.folds,
+    )
+
+    # 2. Run Monte Carlo Simulation on out-of-sample trades
+    logger.info("Executing Monte Carlo Bootstrap simulations...")
+    mc_res = validator.run_monte_carlo(
+        wfw_res["trades_pnl"], n_simulations=500, ruin_threshold_pct=0.30
+    )
+
+    # 3. Print Results Summary Report
+    print("\n" + "=" * 80)
+    print("               WEALTHQUANT STABILITY & EDGE VALIDATION REPORT")
+    print("=" * 80)
+    print(f"Symbol:                   {args.symbol.upper()}")
+    print(f"Timeframe:                {args.timeframe}")
+    print(f"Rolling Validation Folds: {args.folds}")
+    print(f"Train/Test Window Size:   {args.train_bars} / {args.test_bars} bars")
+    print(f"Order Type / Sizing Cap:  {args.order_type} / {args.kelly_cap * 100}%")
+    print("-" * 80)
+    print(
+        f"OOS Return (Aggregated):  {wfw_res['metrics']['overall_return'] * 100:.2f}%"
+    )
+    print(
+        f"OOS Max Drawdown:         {wfw_res['metrics']['overall_max_drawdown'] * 100:.2f}%"
+    )
+    print(
+        f"OOS Target Accuracy:      {wfw_res['metrics']['overall_accuracy'] * 100:.2f}%"
+    )
+    print(f"OOS Target F1-Score:      {wfw_res['metrics']['overall_f1']:.4f}")
+    print("-" * 80)
+    print(f"Monte Carlo Simulations:  {mc_res['n_simulations']}")
+    print(f"Probability of Ruin (30%): {mc_res['probability_of_ruin'] * 100:.2f}%")
+    print(
+        f"Bootstrap Expected Tail Loss (CVaR 95%): {mc_res['expected_shortfall_95'] * 100:.2f}%"
+    )
+    print(f"Statistical Edge p-Value: {mc_res['p_value']:.4f}")
+    print(f"Edge Statistically Significant: {mc_res['statistically_significant']}")
+    print("=" * 80 + "\n")
+
+    # Close DB connection pool
+    await pipeline_db.close()
+
+
+if __name__ == "__main__":
+    if sys.platform == "win32":
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
+    asyncio.run(main())
