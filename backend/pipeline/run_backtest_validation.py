@@ -1,4 +1,4 @@
-﻿"""
+"""
 WealthQuant Backtest & Walk Forward Validation runner.
 Executes rolling validation splits, performs Monte Carlo edge testing,
 and saves results to PostgreSQL.

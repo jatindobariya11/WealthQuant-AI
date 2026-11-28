@@ -58,17 +58,10 @@ def expired_token() -> str:
     return jwt.encode(payload, _TEST_SECRET, algorithm=_ALGORITHM)
 
 
-# ── Event loop ────────────────────────────────────────────────────────────────
-@pytest.fixture(scope="session")
-def event_loop():
-    """Create session-scoped event loop for async tests."""
-    loop = asyncio.get_event_loop_policy().new_event_loop()
-    yield loop
-    loop.close()
-
-
 # ── Database ──────────────────────────────────────────────────────────────────
-@pytest.fixture(scope="session", autouse=True)
+import pytest_asyncio
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session", autouse=True)
 async def init_test_database():
     """Ensure database connection pool is initialized for testing."""
     await pipeline_db.init_pool()

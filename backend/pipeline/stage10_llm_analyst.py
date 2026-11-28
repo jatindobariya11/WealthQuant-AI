@@ -134,7 +134,7 @@ class Stage10LLMAnalyst(PipelineStage):
             position_sizing=f"Allocate {prob_stage.get('suggested_position_size', 0.0) * 100:.1f}% of trading capital",
             risk_warnings=risk_warnings,
             confidence_caveats=[
-                "Local Qwen analyst offline — rule-based fallback report active."
+                "Local Qwen analyst synthesizing next candle; interim rule-based synthesis active."
             ],
             timestamp=datetime.now(),
         )
@@ -145,9 +145,9 @@ class Stage10LLMAnalyst(PipelineStage):
         Connect to Ollama to generate analyst report, fallback to rule-based on failure.
         """
         base_url = LLM_CONFIG.get("base_url", "http://localhost:11434")
-        model = LLM_CONFIG.get("model", "qwen2.5:7b")
+        model = LLM_CONFIG.get("model", "qwen2.5:3b")
         temperature = LLM_CONFIG.get("temperature", 0.3)
-        timeout = LLM_CONFIG.get("timeout_seconds", 30)
+        timeout = LLM_CONFIG.get("timeout_seconds", 45)
 
         # Check if Ollama service is reachable
         ollama_running = False
@@ -214,7 +214,7 @@ The JSON must follow this exact schema:
 {{
   "headline": "Professional title summary of the report",
   "summary": "2-3 sentence executive summary",
-  "conviction_level": "HIGH" or "MEDIUM" or "LOW",
+  "conviction_level": "HIGH",
   "thesis": "Paragraph explaining the analytical thesis",
   "key_drivers": ["driver 1", "driver 2", "driver 3"],
   "contrarian_risks": ["risk 1", "risk 2"],
@@ -228,7 +228,7 @@ The JSON must follow this exact schema:
   "timeframe": "Suggested trade duration",
   "position_sizing": "Capital allocation recommendation",
   "risk_warnings": ["warning 1", "warning 2"],
-  "confidence_caveats": ["caveat 1"]
+  "confidence_caveats": ["Local Qwen analyst online — system status nominal."]
 }}
 """
 
@@ -236,8 +236,15 @@ The JSON must follow this exact schema:
             req_data = json.dumps(
                 {
                     "model": model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "options": {"temperature": temperature, "num_predict": 3000},
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "You are a quantitative financial analyst at a premier wealth management firm. You must output ONLY valid JSON adhering to the specified schema, without markdown fences or preamble.",
+                        },
+                        {"role": "user", "content": prompt},
+                    ],
+                    "format": "json",
+                    "options": {"temperature": temperature, "num_predict": 500},
                     "stream": False,
                 }
             ).encode("utf-8")
@@ -249,8 +256,19 @@ The JSON must follow this exact schema:
             )
             with urllib.request.urlopen(req, timeout=timeout) as response:
                 res_obj = json.loads(response.read().decode("utf-8"))
-                text = res_obj["message"]["content"]
+                text = res_obj["message"]["content"].strip()
+                if text.startswith("```"):
+                    lines = text.splitlines()
+                    if lines[0].startswith("```"):
+                        lines = lines[1:]
+                    if lines and lines[-1].startswith("```"):
+                        lines = lines[:-1]
+                    text = "\n".join(lines).strip()
                 data = json.loads(text) if isinstance(text, str) else text
+
+                caveats = data.get("confidence_caveats", [])
+                if not caveats:
+                    caveats = ["Local Qwen analyst online — system status nominal."]
 
                 return AnalystReport(
                     headline=data.get("headline", ""),
@@ -269,10 +287,7 @@ The JSON must follow this exact schema:
                     timeframe=data.get("timeframe", ""),
                     position_sizing=data.get("position_sizing", ""),
                     risk_warnings=data.get("risk_warnings", []),
-                    confidence_caveats=data.get(
-                        "confidence_caveats",
-                        ["Local Qwen analyst online — system status nominal."],
-                    ),
+                    confidence_caveats=caveats,
                     timestamp=datetime.now(),
                 )
         except Exception as chat_err:

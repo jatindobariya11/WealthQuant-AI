@@ -263,11 +263,11 @@ PROBABILITY_CONFIG = {
 
 LLM_CONFIG = {
     "provider": "ollama",
-    "model": "qwen2.5:7b",
+    "model": os.getenv("OLLAMA_MODEL", "qwen2.5:3b"),
     "base_url": os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
     "temperature": 0.3,
-    "max_tokens": 3000,
-    "timeout_seconds": 30,
+    "max_tokens": 1500,
+    "timeout_seconds": 60,
     # Fallback if Ollama is unavailable
     "fallback_enabled": True,
     "fallback_provider": None,  # set to 'gemini' or 'openai' if desired

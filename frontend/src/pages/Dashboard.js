@@ -563,11 +563,15 @@ export default function Dashboard() {
           <div style={{ display: 'flex', alignItems: 'center', gap: '1.5rem', borderRight: `1px solid ${C.border}`, paddingRight: '1.5rem' }}>
              <div style={{ display: 'flex', flexDirection: 'column' }}>
                 <span style={{ fontSize: '0.65rem', color: C.muted, fontWeight: 700 }}>FII NET</span>
-                <span style={{ fontSize: '0.9rem', fontWeight: 700, color: (marketContext.fii_dii?.fii_net || 0) > 0 ? C.green : C.red }}>{marketContext.fii_dii?.fii_net > 0 ? '+' : ''}{marketContext.fii_dii?.fii_net} Cr</span>
+                <span style={{ fontSize: '0.9rem', fontWeight: 700, color: (marketContext.fii_dii?.fii_net || 0) > 0 ? C.green : (marketContext.fii_dii?.fii_net || 0) < 0 ? C.red : C.muted }}>
+                  {(marketContext.fii_dii?.fii_net || 0) > 0 ? '+' : ''}{marketContext.fii_dii?.fii_net ?? 0} Cr
+                </span>
              </div>
              <div style={{ display: 'flex', flexDirection: 'column' }}>
                 <span style={{ fontSize: '0.65rem', color: C.muted, fontWeight: 700 }}>DII NET</span>
-                <span style={{ fontSize: '0.9rem', fontWeight: 700, color: (marketContext.fii_dii?.dii_net || 0) > 0 ? C.green : C.red }}>{marketContext.fii_dii?.dii_net > 0 ? '+' : ''}{marketContext.fii_dii?.dii_net} Cr</span>
+                <span style={{ fontSize: '0.9rem', fontWeight: 700, color: (marketContext.fii_dii?.dii_net || 0) > 0 ? C.green : (marketContext.fii_dii?.dii_net || 0) < 0 ? C.red : C.muted }}>
+                  {(marketContext.fii_dii?.dii_net || 0) > 0 ? '+' : ''}{marketContext.fii_dii?.dii_net ?? 0} Cr
+                </span>
              </div>
           </div>
 
@@ -577,15 +581,18 @@ export default function Dashboard() {
                {[
                  { name: "S&P", data: marketContext.global?.sp500 },
                  { name: "NAS", data: marketContext.global?.nasdaq },
-                 { name: "DXY", data: marketContext.global?.dxy },
-               ].map(m => (
+                 { name: "DXY", data: marketContext.global?.dxy, isInverse: true },
+               ].map(m => {
+                 const chg = m.data?.chg_pct ?? 0;
+                 const isFavorable = m.isInverse ? chg <= 0 : chg >= 0;
+                 return (
                  <div key={m.name} style={{ display: 'flex', gap: '4px', alignItems: 'center', fontSize: '0.75rem', fontWeight: 600 }}>
                     <span style={{ color: C.muted }}>{m.name}:</span>
-                    <span style={{ color: (m.data?.chg_pct ?? 0) >= 0 ? C.green : C.red }}>
-                      {(m.data?.chg_pct ?? 0) > 0 ? '+' : ''}{m.data?.chg_pct ?? "—"}%
+                    <span style={{ color: isFavorable ? C.green : C.red }}>
+                      {chg > 0 ? '+' : ''}{m.data?.chg_pct ?? "—"}%
                     </span>
                  </div>
-               ))}
+               );})}
             </div>
             <span style={{ marginLeft: '1rem', padding: '2px 8px', borderRadius: '4px', background: marketContext.global?.bias === 'BULLISH' ? `${C.green}20` : `${C.red}20`, color: marketContext.global?.bias === 'BULLISH' ? C.green : C.red, fontSize: '0.7rem', fontWeight: 800 }}>{marketContext.global?.bias}</span>
           </div>

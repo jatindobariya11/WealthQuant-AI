@@ -1,7 +1,7 @@
 import axios from "axios";
 
 // Local backend — fallback to localhost if not explicitly set
-const HOST = window.location.hostname;
+const HOST = (typeof window !== "undefined" && window.location.hostname) || "localhost";
 const BASE = process.env.REACT_APP_API_URL || `http://${HOST}:8000/api`;
 
 // Fast client — for instant initial render (~3-6s, 25s safety margin)
@@ -60,8 +60,6 @@ export const api = {
   getQuantScanNifty:  (config={})                     => getHeavy("/quant/scan/nifty50", config),
   getQuantScanIndices:(config={})                     => getHeavy("/quant/scan/indices", config),
 
-  // Options
-  getOptions:         (symbol, config={})               => get(`/options/${symbol}`, config),
 
   // Screener — heavy because it scans Nifty50
   getScreener:        (config={})                     => getHeavy("/screener", config),

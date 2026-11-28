@@ -1,1 +1,132 @@
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, WebSocket, WebSocketDisconnect, Request\nfrom fastapi.responses import JSONResponse\nimport asyncio\nimport time\nimport json\nimport logging\nfrom typing import Optional\n\n# import whatever is needed\nfrom core.shared_features import *\nimport cache\nimport database as DB\nfrom prediction_engine import *\n\nrouter = APIRouter()\n\n@router.get("/api/screener")\nasync def screener():\n    """screener function.\n\n    Args:\n        None\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = screener()\n    """\n    try:\n        df = await run_in_threadpool(run_screener)\n        if df.empty:\n            return {\n                "stocks": [],\n                "summary": {\n                    "total": 0,\n                    "buy": 0,\n                    "sell": 0,\n                    "wait": 0,\n                    "scanned": 50,\n                    "failed": 0,\n                },\n                "sectors": [],\n            }\n\n        meta = getattr(df, "attrs", {}).get("_meta", {})\n        return {\n            "stocks": df.to_dict("records"),\n            "summary": {\n                "total": len(df),\n                "buy": int((df["signal"] == "BUY").sum()),\n                "sell": int((df["signal"] == "SELL").sum()),\n                "wait": int((df["signal"] == "WAIT").sum()),\n                "scanned": meta.get("scanned", 50),\n                "failed": meta.get("failed", 0),\n            },\n            "sectors": sector_summary(df),\n        }\n    except Exception as e:\n        traceback.print_exc()\n        raise HTTPException(500, detail=str(e))\n\n@router.get("/api/quant/scan/nifty50")\nasync def quant_scan_nifty(\n    ema_len: int = Query(50), rsi_len: int = Query(14), risk_reward: float = Query(2.0)\n):\n    """Async-wrapped so the heavy Yahoo Finance scan doesn't block the event loop."""\n    from fastapi.concurrency import run_in_threadpool\n\n    try:\n        df = await run_in_threadpool(\n            scan_with_quant_engine, NIFTY_50, ema_len, rsi_len, risk_reward\n        )\n        if df.empty:\n            return {"stocks": [], "total": 0}\n        df = df.replace([float("inf"), float("-inf")], 0.0).fillna(0.0)\n        return {"stocks": df.to_dict("records"), "total": len(df)}\n    except Exception as e:\n        traceback.print_exc()\n        raise HTTPException(500, detail=str(e))\n\n@router.get("/api/quant/scan/indices")\ndef quant_scan_indices(\n    """quant_scan_indices function.\n\n    Args:\n        ema_len (Any): Parameter ema_len.\n        rsi_len (Any): Parameter rsi_len.\n        risk_reward (Any): Parameter risk_reward.\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = quant_scan_indices()\n    """\n    ema_len: int = Query(50), rsi_len: int = Query(14), risk_reward: float = Query(2.0)\n):\n    INDICES = ["^NSEI", "^NSEBANK", "^CNXFIN", "^NSEMDCP50", "^BSESN"]\n    try:\n        df = scan_with_quant_engine(INDICES, ema_len, rsi_len, risk_reward)\n        if df.empty:\n            return {"stocks": [], "total": 0}\n        df = df.replace([float("inf"), float("-inf")], 0.0).fillna(0.0)\n        return {"stocks": df.to_dict("records"), "total": len(df)}\n    except Exception as e:\n        traceback.print_exc()\n        raise HTTPException(500, detail=str(e))\n\n@router.get("/api/quant/{symbol}")\ndef quant_single(\n    """quant_single function.\n\n    Args:\n        symbol (Any): Parameter symbol.\n        ema_len (Any): Parameter ema_len.\n        rsi_len (Any): Parameter rsi_len.\n        risk_reward (Any): Parameter risk_reward.\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = quant_single()\n    """\n    symbol: str,\n    ema_len: int = Query(50),\n    rsi_len: int = Query(14),\n    risk_reward: float = Query(2.0),\n):\n    try:\n        return run_quant_mtf_engine(symbol.upper(), ema_len, rsi_len, risk_reward)\n    except Exception as e:\n        traceback.print_exc()\n        raise HTTPException(500, detail=str(e))\n
+import asyncio
+import json
+import logging
+import time
+import traceback
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
+from core.responses import JSONResponse
+
+import cache
+from constants import NIFTY_50
+from core.shared_features import *
+from quant_mtf_engine import run_quant_mtf_engine, scan_with_quant_engine
+from screener import run_screener, sector_summary
+
+logger = logging.getLogger("wealthquant.routes.quant")
+router = APIRouter()
+
+
+@router.get("/api/screener")
+async def screener():
+    """Scan NIFTY 50 universe and return trading signals + sector breakdown."""
+    try:
+        df = await run_in_threadpool(run_screener)
+        if df.empty:
+            return {
+                "stocks": [],
+                "summary": {
+                    "total": 0,
+                    "buy": 0,
+                    "sell": 0,
+                    "wait": 0,
+                    "scanned": 50,
+                    "failed": 0,
+                },
+                "sectors": [],
+            }
+
+        meta = getattr(df, "attrs", {}).get("_meta", {})
+        return {
+            "stocks": df.to_dict("records"),
+            "summary": {
+                "total": len(df),
+                "buy": int((df["signal"] == "BUY").sum()),
+                "sell": int((df["signal"] == "SELL").sum()),
+                "wait": int((df["signal"] == "WAIT").sum()),
+                "scanned": meta.get("scanned", 50),
+                "failed": meta.get("failed", 0),
+            },
+            "sectors": sector_summary(df),
+        }
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(500, detail=str(e))
+
+
+@router.get("/api/quant/scan/nifty50")
+async def quant_scan_nifty(
+    ema_len: int = Query(50), rsi_len: int = Query(14), risk_reward: float = Query(2.0)
+):
+    """Async-wrapped scan of Nifty 50 constituents with 60s caching."""
+    cache_key = f"quant_scan_nifty:{ema_len}:{rsi_len}:{risk_reward}"
+    cached = cache.get(cache_key)
+    if cached:
+        return cached
+    try:
+        df = await run_in_threadpool(
+            scan_with_quant_engine, NIFTY_50, ema_len, rsi_len, risk_reward
+        )
+        if df.empty:
+            res = {"stocks": [], "total": 0}
+        else:
+            df = df.replace([float("inf"), float("-inf")], 0.0).fillna(0.0)
+            res = {"stocks": df.to_dict("records"), "total": len(df)}
+        cache.put(cache_key, res, 60)
+        return res
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(500, detail=str(e))
+
+
+@router.get("/api/quant/scan/indices")
+async def quant_scan_indices(
+    ema_len: int = Query(50), rsi_len: int = Query(14), risk_reward: float = Query(2.0)
+):
+    """Scan major NSE indices with 60s caching."""
+    cache_key = f"quant_scan_indices:{ema_len}:{rsi_len}:{risk_reward}"
+    cached = cache.get(cache_key)
+    if cached:
+        return cached
+    INDICES = ["^NSEI", "^NSEBANK", "^CNXFIN", "^NSEMDCP50", "^BSESN"]
+    try:
+        df = await run_in_threadpool(
+            scan_with_quant_engine, INDICES, ema_len, rsi_len, risk_reward
+        )
+        if df.empty:
+            res = {"stocks": [], "total": 0}
+        else:
+            df = df.replace([float("inf"), float("-inf")], 0.0).fillna(0.0)
+            res = {"stocks": df.to_dict("records"), "total": len(df)}
+        cache.put(cache_key, res, 60)
+        return res
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(500, detail=str(e))
+
+
+@router.get("/api/quant/{symbol}")
+async def quant_single(
+    symbol: str,
+    ema_len: int = Query(50),
+    rsi_len: int = Query(14),
+    risk_reward: float = Query(2.0),
+):
+    """Run MTF quant engine for a single symbol with 60s caching."""
+    sym = symbol.upper()
+    cache_key = f"quant_single:{sym}:{ema_len}:{rsi_len}:{risk_reward}"
+    cached = cache.get(cache_key)
+    if cached:
+        return cached
+    try:
+        data = await run_in_threadpool(
+            run_quant_mtf_engine, sym, ema_len, rsi_len, risk_reward
+        )
+        if data:
+            cache.put(cache_key, data, 60)
+        return data
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(500, detail=str(e))

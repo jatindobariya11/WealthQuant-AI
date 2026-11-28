@@ -490,15 +490,6 @@ def sanitize_json_obj(obj):
 
 @router.get(
     "/{symbol}",
-    response_model=StandardResponse[dict],
-    responses={
-        401: {"model": ErrorResponse, "description": "Unauthorized"},
-        403: {
-            "model": ErrorResponse,
-            "description": "Forbidden - Admin/Trader role required",
-        },
-        400: {"model": ErrorResponse, "description": "Bad Request"},
-    },
     summary="Get Full Pipeline Output",
     description="Run the complete 10-stage AI pipeline for the given symbol and interval. Supports caching.",
     operation_id="get_full_pipeline",
@@ -508,6 +499,7 @@ async def get_full_pipeline(
     request: Request,
     symbol: str,
     interval: IntervalEnum = Query(IntervalEnum.MIN_15, description="Bar interval"),
+    skip_llm: bool = Query(False, description="Skip slow LLM synthesis for fast response"),
     user: dict = Depends(RoleChecker(["admin", "trader"])),
 ):
     """
@@ -532,7 +524,7 @@ async def get_full_pipeline(
 
         # ── Run fresh pipeline ───────────────────────────────────────
         t0 = time.perf_counter()
-        result = await orchestrator.run(sym, interval, skip_llm=False)
+        result = await orchestrator.run(sym, interval, skip_llm=skip_llm)
         latency_ms = (time.perf_counter() - t0) * 1000
 
         result_dict = sanitize_json_obj(result.to_dict())
@@ -585,7 +577,10 @@ async def get_pipeline_probability(
             result_dict = sanitize_json_obj(dict(live_pred.data))
             result_dict["prediction_meta"] = live_pred.to_metadata()
             result_dict["cached"] = True
-            return result_dict
+            return StandardResponse(
+                data=ProbabilityOutput(**result_dict),
+                message="Probability fetched from cache",
+            )
 
         # ── Run fresh pipeline ───────────────────────────────────────
         t0 = time.perf_counter()

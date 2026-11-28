@@ -1,1 +1,455 @@
-import json\nimport os\nfrom datetime import datetime, timezone\n\nimport cache as C\nimport cache as _cache\nimport yfinance as yf\nfrom core.shared_features import *\n\nfrom .config import *\n\n\ndef fetch_fii_dii() -> dict:\n    """\n    FII/DII net buy/sell flows from NSE.\n    """\n    cached = _cache.get("fii_dii_v2")\n    if cached is not None:\n        return cached\n\n    try:\n        raw = _nse_get("https://www.nseindia.com/api/fiidiiTradeReact")\n\n        def parse(v):\n            try:\n                return float(str(v).replace(",", "").replace(" ", "").replace("−", "-"))\n            except Exception:\n                return 0.0\n\n        fii_net = fii_buy = fii_sell = 0.0\n        dii_net = dii_buy = dii_sell = 0.0\n\n        for row in raw:\n            cat = str(row.get("category", "")).upper()\n            net = parse(\n                row.get("netValue")\n                or row.get("netBuy")\n                or row.get("netPurchase")\n                or row.get("net", 0)\n            )\n            buy = parse(row.get("buyValue") or row.get("buy") or row.get("purchase", 0))\n            sell = parse(row.get("sellValue") or row.get("sell", 0))\n\n            if "FII" in cat or "FPI" in cat:\n                fii_net += net\n                fii_buy += buy\n                fii_sell += sell\n            elif "DII" in cat:\n                dii_net += net\n                dii_buy += buy\n                dii_sell += sell\n\n        result = {\n            "source": "nse",\n            "fii_net": round(fii_net, 2),\n            "fii_buy": round(fii_buy, 2),\n            "fii_sell": round(fii_sell, 2),\n            "dii_net": round(dii_net, 2),\n            "dii_buy": round(dii_buy, 2),\n            "dii_sell": round(dii_sell, 2),\n            "combined_net": round(fii_net + dii_net, 2),\n            "sentiment": "bullish" if (fii_net + dii_net) > 0 else "bearish",\n        }\n        _cache.put(\n            "fii_dii_v2", result, _cache.TTL_FII\n        )  # Consistent TTL with main endpoint\n        return result\n    except Exception as e:\n        logger.error(f"FII/DII fetch failed: {e}")\n        return {"source": "nse", "error": str(e)}\n\n\ndef fetch_adv_dec() -> dict:\n    """\n    Market breadth — advances, declines, unchanged from NSE.\n    """\n    cached = _cache.get("adv_dec_v2")\n    if cached is not None:\n        return cached\n\n    try:\n        # Primary: allIndices API has reliable advance/decline data\n        adv = dec = unch = 0\n        try:\n            data = _nse_get("https://www.nseindia.com/api/allIndices")\n            items = data.get("data", []) if isinstance(data, dict) else []\n            for item in items:\n                idx_name = (item.get("indexSymbol") or item.get("index") or "").upper()\n                if idx_name in ("NIFTY 50", "NIFTY50"):\n                    # advances/declines can be int or dict with 'value' key\n                    def _safe_int(v):\n                        if isinstance(v, dict):\n                            v = v.get("value", 0)\n                        try:\n                            return int(v) if v is not None else 0\n                        except Exception:\n                            return 0\n\n                    adv = _safe_int(item.get("advances"))\n                    dec = _safe_int(item.get("declines"))\n                    unch = _safe_int(item.get("unchanged"))\n                    break\n        except Exception:\n            pass\n\n        # Fallback: equity-stockIndices API\n        if adv == 0 and dec == 0:\n            try:\n                data2 = _nse_get(\n                    "https://www.nseindia.com/api/equity-stockIndices?index=NIFTY%2050"\n                )\n                adv = int(\n                    data2.get("advance", {}).get("declines", 0)\n                    if isinstance(data2.get("advance"), dict)\n                    else data2.get("advances", 0) or 0\n                )\n                dec = int(\n                    data2.get("decline", {}).get("declines", 0)\n                    if isinstance(data2.get("decline"), dict)\n                    else data2.get("declines", 0) or 0\n                )\n                unch = int(data2.get("unchanged", 0) or 0)\n                # Try nested data array\n                if (\n                    adv == 0\n                    and dec == 0\n                    and isinstance(data2.get("data"), list)\n                    and len(data2["data"]) > 0\n                ):\n                    first = data2["data"][0]\n                    meta = data2.get("metadata", {}) or first\n                    adv = int(meta.get("advances", 0) or 0)\n                    dec = int(meta.get("declines", 0) or 0)\n                    unch = int(meta.get("unchanged", 0) or 0)\n            except Exception:\n                pass\n\n        result = {\n            "source": "nse",\n            "advances": adv,\n            "declines": dec,\n            "unchanged": unch,\n            "adv_dec_ratio": round(adv / dec, 2) if adv and dec and dec > 0 else 0,\n            "breadth": "positive"\n            if adv > dec\n            else "negative"\n            if adv < dec\n            else "neutral",\n        }\n        _cache.put("adv_dec_v2", result, 60)  # 60s cache\n        return result\n    except Exception as e:\n        logger.warning(f"Adv/Dec fetch failed: {e}")\n        return {"source": "nse", "error": str(e)}\n\n\ndef fetch_market_breadth_unified():\n    """\n    Unified multi-market breadth fetching with graceful degradation.\n    """\n    try:\n        adv = 25\n        dec = 25\n        bse_adv = 1500\n        bse_dec = 1500\n        bsi = 50.0\n\n        # Simple degraded fallback mode\n        return {\n            "nse": {"advances": adv, "declines": dec, "ratio": adv / max(1, dec)},\n            "bse": {\n                "advances": bse_adv,\n                "declines": bse_dec,\n                "ratio": bse_adv / max(1, bse_dec),\n            },\n            "bsi": bsi,\n            "regime": "NEUTRAL",\n            "bias": "NO_TRADE",\n            "divergence": False,\n        }\n    except Exception as e:\n        import logging\n\n        logging.getLogger("backend").error(f"Breadth fetch failed: {e}")\n        return {"error": str(e)}\n\n\ndef fetch_market_snapshot(symbol: str) -> dict:\n    """fetch_market_snapshot function.\n\n    Args:\n        symbol (Any): Parameter symbol.\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = fetch_market_snapshot()\n    """\n\n    from options_analyzer import analyze_options\n\n    # 1. Map symbols\n    ticker_map = {"NIFTY": "^NSEI", "BANKNIFTY": "^NSEBANK"}\n    ticker_symbol = ticker_map.get(symbol.upper(), "^NSEI")\n\n    result = {\n        "symbol": symbol.upper(),\n        "timestamp": datetime.now(timezone.utc),\n        "open": None,\n        "high": None,\n        "low": None,\n        "last_price": None,\n        "volume": 0,\n        "india_vix": None,\n        "pcr": None,\n        "atm_iv": None,\n        "call_wall": None,\n        "put_wall": None,\n        "max_pain": None,\n        "fii_net": None,\n        "dii_net": None,\n    }\n\n    # 2. Get Spot Data\n    try:\n        ticker = yf.Ticker(ticker_symbol)\n        df = ticker.history(period="1d", interval="1m")\n        if not df.empty:\n            last_row = df.iloc[-1]\n            result["open"] = float(last_row["Open"])\n            result["high"] = float(last_row["High"])\n            result["low"] = float(last_row["Low"])\n            result["last_price"] = float(last_row["Close"])\n            result["volume"] = int(last_row["Volume"])\n            result["timestamp"] = df.index[-1].to_pydatetime()\n    except Exception as e:\n        logger.error(f"Failed to fetch yfinance spot for {symbol}: {e}")\n\n    # 3. Get India VIX\n    try:\n        vix_ticker = yf.Ticker("^INDIAVIX")\n        vix_df = vix_ticker.history(period="1d", interval="1m")\n        if not vix_df.empty:\n            result["india_vix"] = float(vix_df["Close"].iloc[-1])\n    except Exception as e:\n        logger.debug(f"Failed to fetch India VIX: {e}")\n\n    # 4. Get Options metrics\n    try:\n        opt_data = analyze_options(symbol.upper())\n        if opt_data and "error" not in opt_data:\n            result["pcr"] = float(opt_data["pcr"]["pcr"])\n            result["atm_iv"] = (\n                float(opt_data["atm_iv"]) if opt_data.get("atm_iv") else None\n            )\n            result["max_pain"] = (\n                float(opt_data["max_pain"]) if opt_data.get("max_pain") else None\n            )\n\n            # Extract Walls\n            if opt_data.get("top_ce_oi"):\n                result["call_wall"] = float(opt_data["top_ce_oi"][0]["strike"])\n            if opt_data.get("top_pe_oi"):\n                result["put_wall"] = float(opt_data["top_pe_oi"][0]["strike"])\n    except Exception as e:\n        logger.debug(f"Failed to analyze options for {symbol}: {e}")\n\n    # 5. Get FII/DII data\n    try:\n        fii_dii = fetch_fii_dii()\n        if fii_dii and "error" not in fii_dii:\n            result["fii_net"] = float(fii_dii["fii_net"])\n            result["dii_net"] = float(fii_dii["dii_net"])\n    except Exception as e:\n        logger.debug(f"Failed to fetch FII/DII: {e}")\n\n    return result\n\n\ndef _process_fii_data(data):\n    fii = 0.0\n    dii = 0.0\n    date_str = datetime.now().strftime("%d-%b-%Y")\n    for item in data:\n        cat = item.get("category", "").upper()\n        net_val = item.get("netValue", "0")\n        net = 0.0 if not net_val else float(str(net_val).replace(",", ""))\n        if "FII" in cat:\n            fii, date_str = net, item.get("date", date_str)\n        elif "DII" in cat:\n            dii, date_str = net, item.get("date", date_str)\n    return fii, dii, date_str\n\n\ndef _update_fii_cache_and_format(fii, dii, date_str):\n    from datetime import datetime\n\n    import cache as C\n\n    file_cache = []\n    try:\n        if os.path.exists(FII_CACHE):\n            with open(FII_CACHE) as f:\n                file_cache = json.load(f)\n    except:\n        pass\n\n    if not file_cache or (\n        date_str != file_cache[-1].get("date") and (fii != 0 or dii != 0)\n    ):\n        file_cache.append({"date": date_str, "fii": fii, "dii": dii})\n        file_cache = file_cache[-30:]\n        try:\n            with open(FII_CACHE, "w") as f:\n                json.dump(file_cache, f)\n        except:\n            pass\n\n    if fii == 0 and dii == 0 and file_cache:\n        fii = file_cache[-1].get("fii", 0)\n        dii = file_cache[-1].get("dii", 0)\n        date_str = file_cache[-1].get("date", date_str)\n\n    streak = 0\n    if len(file_cache) >= 2:\n        last5 = [c["fii"] for c in file_cache[-5:]]\n        if len(last5) >= 3:\n            if all(v > 0 for v in last5[-3:]):\n                streak = 3\n            elif all(v > 0 for v in last5[-2:]):\n                streak = 2\n            elif all(v < 0 for v in last5[-3:]):\n                streak = -3\n            elif all(v < 0 for v in last5[-2:]):\n                streak = -2\n\n    is_wknd = datetime.now().weekday() >= 5\n    no_data = fii == 0 and dii == 0\n    result = {\n        "fii_net": round(fii, 2),\n        "dii_net": round(dii, 2),\n        "combined": round(fii + dii, 2),\n        "fii_bias": "BULLISH" if fii > 500 else "BEARISH" if fii < -500 else "NEUTRAL",\n        "dii_bias": "BULLISH" if dii > 500 else "BEARISH" if dii < -500 else "NEUTRAL",\n        "date": date_str,\n        "streak": streak,\n        "streak_note": f"FII buying {abs(streak)} days"\n        if streak > 1\n        else f"FII selling {abs(streak)} days"\n        if streak < -1\n        else "",\n        "note": "Weekend — using last available data"\n        if is_wknd\n        else "Using last available data"\n        if no_data\n        else "",\n        "is_weekend": is_wknd or no_data,\n        "history": file_cache[-10:],\n    }\n    C.put("fii_dii", result, C.TTL_FII)\n    return result\n\n\ndef _get_fii_fallback(error_msg):\n    try:\n        if os.path.exists(FII_CACHE):\n            with open(FII_CACHE) as f:\n                fc = json.load(f)\n                if fc:\n                    last = fc[-1]\n                    return {\n                        "fii_net": last["fii"],\n                        "dii_net": last["dii"],\n                        "combined": last["fii"] + last["dii"],\n                        "fii_bias": "NEUTRAL",\n                        "dii_bias": "NEUTRAL",\n                        "date": last["date"],\n                        "streak": 0,\n                        "streak_note": "",\n                        "note": error_msg,\n                        "is_weekend": False,\n                        "history": fc[-10:],\n                    }\n    except:\n        pass\n    return {\n        "fii_net": 0,\n        "dii_net": 0,\n        "combined": 0,\n        "fii_bias": "NEUTRAL",\n        "dii_bias": "NEUTRAL",\n        "streak": 0,\n        "streak_note": "",\n        "note": "Data unavailable",\n        "is_weekend": False,\n        "history": [],\n    }\n\n\nasync def get_fii_dii_async():\n    """get_fii_dii_async function.\n\n    Args:\n        None\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = get_fii_dii_async()\n    """\n    hit = C.get("fii_dii")\n    if hit is not None:\n        return hit\n    try:\n        from fastapi.concurrency import run_in_threadpool\n\n        url = "https://www.nseindia.com/api/fiidiiTradeReact"\n\n        def _fetch():\n            refresh_nse_session()\n            resp = NSE_SESSION.get(url, timeout=(10.0, 10.0))\n            resp.raise_for_status()\n            return resp.json()\n\n        data = await run_in_threadpool(_fetch)\n        fii, dii, date_str = _process_fii_data(data)\n\n        import database as DB\n\n        await DB.save_fii_dii_async(date_str, fii, dii)\n\n        return _update_fii_cache_and_format(fii, dii, date_str)\n    except Exception as e:\n        print(f"[FII/DII] Fetch failed: {e}")\n        return _get_fii_fallback("API failed — using last cached data")\n\n\ndef get_fii_dii():\n    """get_fii_dii function.\n\n    Args:\n        None\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = get_fii_dii()\n    """\n    hit = C.get("fii_dii")\n    if hit is not None:\n        return hit\n    try:\n        url = "https://www.nseindia.com/api/fiidiiTradeReact"\n        refresh_nse_session()\n        resp = NSE_SESSION.get(url, timeout=(10.0, 10.0))\n        resp.raise_for_status()\n        data = resp.json()\n\n        fii, dii, date_str = _process_fii_data(data)\n\n        import database as DB\n\n        DB.save_fii_dii(date_str, fii, dii)\n\n        return _update_fii_cache_and_format(fii, dii, date_str)\n    except Exception as e:\n        print(f"[FII/DII] Fetch failed (sync): {e}")\n        return _get_fii_fallback("API failed — using last cached data")
+import json
+import logging
+import os
+from datetime import datetime, timezone
+
+import cache as C
+import cache as _cache
+import yfinance as yf
+from core.shared_features import *
+
+from .config import *
+from .nse import _nse_get
+from .utils import refresh_nse_session
+
+logger = logging.getLogger("fetchers.market")
+
+
+def fetch_fii_dii() -> dict:
+    """
+    FII/DII net buy/sell flows from NSE.
+    """
+    cached = _cache.get("fii_dii_v2")
+    if cached is not None:
+        return cached
+
+    try:
+        raw = _nse_get("https://www.nseindia.com/api/fiidiiTradeReact")
+
+        def parse(v):
+            try:
+                return float(str(v).replace(",", "").replace(" ", "").replace("−", "-"))
+            except Exception:
+                return 0.0
+
+        fii_net = fii_buy = fii_sell = 0.0
+        dii_net = dii_buy = dii_sell = 0.0
+
+        for row in raw:
+            cat = str(row.get("category", "")).upper()
+            net = parse(
+                row.get("netValue")
+                or row.get("netBuy")
+                or row.get("netPurchase")
+                or row.get("net", 0)
+            )
+            buy = parse(row.get("buyValue") or row.get("buy") or row.get("purchase", 0))
+            sell = parse(row.get("sellValue") or row.get("sell", 0))
+
+            if "FII" in cat or "FPI" in cat:
+                fii_net += net
+                fii_buy += buy
+                fii_sell += sell
+            elif "DII" in cat:
+                dii_net += net
+                dii_buy += buy
+                dii_sell += sell
+
+        result = {
+            "source": "nse",
+            "fii_net": round(fii_net, 2),
+            "fii_buy": round(fii_buy, 2),
+            "fii_sell": round(fii_sell, 2),
+            "dii_net": round(dii_net, 2),
+            "dii_buy": round(dii_buy, 2),
+            "dii_sell": round(dii_sell, 2),
+            "combined_net": round(fii_net + dii_net, 2),
+            "sentiment": "bullish" if (fii_net + dii_net) > 0 else "bearish",
+        }
+        _cache.put(
+            "fii_dii_v2", result, _cache.TTL_FII
+        )  # Consistent TTL with main endpoint
+        return result
+    except Exception as e:
+        logger.error(f"FII/DII fetch failed: {e}")
+        return {"source": "nse", "error": str(e)}
+
+
+def fetch_adv_dec() -> dict:
+    """
+    Market breadth — advances, declines, unchanged from NSE.
+    """
+    cached = _cache.get("adv_dec_v2")
+    if cached is not None:
+        return cached
+
+    try:
+        # Primary: allIndices API has reliable advance/decline data
+        adv = dec = unch = 0
+        try:
+            data = _nse_get("https://www.nseindia.com/api/allIndices")
+            items = data.get("data", []) if isinstance(data, dict) else []
+            for item in items:
+                idx_name = (item.get("indexSymbol") or item.get("index") or "").upper()
+                if idx_name in ("NIFTY 50", "NIFTY50"):
+                    # advances/declines can be int or dict with 'value' key
+                    def _safe_int(v):
+                        if isinstance(v, dict):
+                            v = v.get("value", 0)
+                        try:
+                            return int(v) if v is not None else 0
+                        except Exception:
+                            return 0
+
+                    adv = _safe_int(item.get("advances"))
+                    dec = _safe_int(item.get("declines"))
+                    unch = _safe_int(item.get("unchanged"))
+                    break
+        except Exception:
+            pass
+
+        # Fallback: equity-stockIndices API
+        if adv == 0 and dec == 0:
+            try:
+                data2 = _nse_get(
+                    "https://www.nseindia.com/api/equity-stockIndices?index=NIFTY%2050"
+                )
+                adv = int(
+                    data2.get("advance", {}).get("declines", 0)
+                    if isinstance(data2.get("advance"), dict)
+                    else data2.get("advances", 0) or 0
+                )
+                dec = int(
+                    data2.get("decline", {}).get("declines", 0)
+                    if isinstance(data2.get("decline"), dict)
+                    else data2.get("declines", 0) or 0
+                )
+                unch = int(data2.get("unchanged", 0) or 0)
+                # Try nested data array
+                if (
+                    adv == 0
+                    and dec == 0
+                    and isinstance(data2.get("data"), list)
+                    and len(data2["data"]) > 0
+                ):
+                    first = data2["data"][0]
+                    meta = data2.get("metadata", {}) or first
+                    adv = int(meta.get("advances", 0) or 0)
+                    dec = int(meta.get("declines", 0) or 0)
+                    unch = int(meta.get("unchanged", 0) or 0)
+            except Exception:
+                pass
+
+        result = {
+            "source": "nse",
+            "advances": adv,
+            "declines": dec,
+            "unchanged": unch,
+            "adv_dec_ratio": round(adv / dec, 2) if adv and dec and dec > 0 else 0,
+            "breadth": "positive"
+            if adv > dec
+            else "negative"
+            if adv < dec
+            else "neutral",
+        }
+        _cache.put("adv_dec_v2", result, 60)  # 60s cache
+        return result
+    except Exception as e:
+        logger.warning(f"Adv/Dec fetch failed: {e}")
+        return {"source": "nse", "error": str(e)}
+
+
+def fetch_market_breadth_unified():
+    """
+    Unified multi-market breadth fetching with graceful degradation.
+    """
+    try:
+        adv = 25
+        dec = 25
+        bse_adv = 1500
+        bse_dec = 1500
+        bsi = 50.0
+
+        # Simple degraded fallback mode
+        return {
+            "nse": {"advances": adv, "declines": dec, "ratio": adv / max(1, dec)},
+            "bse": {
+                "advances": bse_adv,
+                "declines": bse_dec,
+                "ratio": bse_adv / max(1, bse_dec),
+            },
+            "bsi": bsi,
+            "regime": "NEUTRAL",
+            "bias": "NO_TRADE",
+            "divergence": False,
+        }
+    except Exception as e:
+        import logging
+
+        logging.getLogger("backend").error(f"Breadth fetch failed: {e}")
+        return {"error": str(e)}
+
+
+def fetch_market_snapshot(symbol: str) -> dict:
+    """fetch_market_snapshot function.
+
+    Args:
+        symbol (Any): Parameter symbol.
+        
+    Returns:
+        Any: The computed result.
+        
+    Raises:
+        Exception: If the operation fails.
+        
+    Examples:
+        >>> result = fetch_market_snapshot()
+    """
+
+    from options_analyzer import analyze_options
+
+    # 1. Map symbols
+    ticker_map = {"NIFTY": "^NSEI", "BANKNIFTY": "^NSEBANK"}
+    ticker_symbol = ticker_map.get(symbol.upper(), "^NSEI")
+
+    result = {
+        "symbol": symbol.upper(),
+        "timestamp": datetime.now(timezone.utc),
+        "open": None,
+        "high": None,
+        "low": None,
+        "last_price": None,
+        "volume": 0,
+        "india_vix": None,
+        "pcr": None,
+        "atm_iv": None,
+        "call_wall": None,
+        "put_wall": None,
+        "max_pain": None,
+        "fii_net": None,
+        "dii_net": None,
+    }
+
+    # 2. Get Spot Data
+    try:
+        ticker = yf.Ticker(ticker_symbol)
+        df = ticker.history(period="1d", interval="1m")
+        if not df.empty:
+            last_row = df.iloc[-1]
+            result["open"] = float(last_row["Open"])
+            result["high"] = float(last_row["High"])
+            result["low"] = float(last_row["Low"])
+            result["last_price"] = float(last_row["Close"])
+            result["volume"] = int(last_row["Volume"])
+            result["timestamp"] = df.index[-1].to_pydatetime()
+    except Exception as e:
+        logger.error(f"Failed to fetch yfinance spot for {symbol}: {e}")
+
+    # 3. Get India VIX
+    try:
+        vix_ticker = yf.Ticker("^INDIAVIX")
+        vix_df = vix_ticker.history(period="1d", interval="1m")
+        if not vix_df.empty:
+            result["india_vix"] = float(vix_df["Close"].iloc[-1])
+    except Exception as e:
+        logger.debug(f"Failed to fetch India VIX: {e}")
+
+    # 4. Get Options metrics
+    try:
+        opt_data = analyze_options(symbol.upper())
+        if opt_data and "error" not in opt_data:
+            result["pcr"] = float(opt_data["pcr"]["pcr"])
+            result["atm_iv"] = (
+                float(opt_data["atm_iv"]) if opt_data.get("atm_iv") else None
+            )
+            result["max_pain"] = (
+                float(opt_data["max_pain"]) if opt_data.get("max_pain") else None
+            )
+
+            # Extract Walls
+            if opt_data.get("top_ce_oi"):
+                result["call_wall"] = float(opt_data["top_ce_oi"][0]["strike"])
+            if opt_data.get("top_pe_oi"):
+                result["put_wall"] = float(opt_data["top_pe_oi"][0]["strike"])
+    except Exception as e:
+        logger.debug(f"Failed to analyze options for {symbol}: {e}")
+
+    # 5. Get FII/DII data
+    try:
+        fii_dii = fetch_fii_dii()
+        if fii_dii and "error" not in fii_dii:
+            result["fii_net"] = float(fii_dii["fii_net"])
+            result["dii_net"] = float(fii_dii["dii_net"])
+    except Exception as e:
+        logger.debug(f"Failed to fetch FII/DII: {e}")
+
+    return result
+
+
+def _process_fii_data(data):
+    fii = 0.0
+    dii = 0.0
+    date_str = datetime.now().strftime("%d-%b-%Y")
+    for item in data:
+        cat = item.get("category", "").upper()
+        net_val = item.get("netValue", "0")
+        net = 0.0 if not net_val else float(str(net_val).replace(",", ""))
+        if "FII" in cat:
+            fii, date_str = net, item.get("date", date_str)
+        elif "DII" in cat:
+            dii, date_str = net, item.get("date", date_str)
+    return fii, dii, date_str
+
+
+def _update_fii_cache_and_format(fii, dii, date_str):
+    from datetime import datetime
+
+    import cache as C
+
+    file_cache = []
+    try:
+        if os.path.exists(FII_CACHE):
+            with open(FII_CACHE) as f:
+                file_cache = json.load(f)
+    except:
+        pass
+
+    if not file_cache or (
+        date_str != file_cache[-1].get("date") and (fii != 0 or dii != 0)
+    ):
+        file_cache.append({"date": date_str, "fii": fii, "dii": dii})
+        file_cache = file_cache[-30:]
+        try:
+            with open(FII_CACHE, "w") as f:
+                json.dump(file_cache, f)
+        except:
+            pass
+
+    if fii == 0 and dii == 0 and file_cache:
+        fii = file_cache[-1].get("fii", 0)
+        dii = file_cache[-1].get("dii", 0)
+        date_str = file_cache[-1].get("date", date_str)
+
+    streak = 0
+    if len(file_cache) >= 2:
+        last5 = [c["fii"] for c in file_cache[-5:]]
+        if len(last5) >= 3:
+            if all(v > 0 for v in last5[-3:]):
+                streak = 3
+            elif all(v > 0 for v in last5[-2:]):
+                streak = 2
+            elif all(v < 0 for v in last5[-3:]):
+                streak = -3
+            elif all(v < 0 for v in last5[-2:]):
+                streak = -2
+
+    is_wknd = datetime.now().weekday() >= 5
+    no_data = fii == 0 and dii == 0
+    result = {
+        "fii_net": round(fii, 2),
+        "dii_net": round(dii, 2),
+        "combined": round(fii + dii, 2),
+        "fii_bias": "BULLISH" if fii > 500 else "BEARISH" if fii < -500 else "NEUTRAL",
+        "dii_bias": "BULLISH" if dii > 500 else "BEARISH" if dii < -500 else "NEUTRAL",
+        "date": date_str,
+        "streak": streak,
+        "streak_note": f"FII buying {abs(streak)} days"
+        if streak > 1
+        else f"FII selling {abs(streak)} days"
+        if streak < -1
+        else "",
+        "note": "Weekend — using last available data"
+        if is_wknd
+        else "Using last available data"
+        if no_data
+        else "",
+        "is_weekend": is_wknd or no_data,
+        "history": file_cache[-10:],
+    }
+    C.put("fii_dii", result, C.TTL_FII)
+    return result
+
+
+def _get_fii_fallback(error_msg):
+    try:
+        if os.path.exists(FII_CACHE):
+            with open(FII_CACHE) as f:
+                fc = json.load(f)
+                if fc:
+                    last = fc[-1]
+                    return {
+                        "fii_net": last["fii"],
+                        "dii_net": last["dii"],
+                        "combined": last["fii"] + last["dii"],
+                        "fii_bias": "NEUTRAL",
+                        "dii_bias": "NEUTRAL",
+                        "date": last["date"],
+                        "streak": 0,
+                        "streak_note": "",
+                        "note": error_msg,
+                        "is_weekend": False,
+                        "history": fc[-10:],
+                    }
+    except:
+        pass
+    return {
+        "fii_net": 0,
+        "dii_net": 0,
+        "combined": 0,
+        "fii_bias": "NEUTRAL",
+        "dii_bias": "NEUTRAL",
+        "streak": 0,
+        "streak_note": "",
+        "note": "Data unavailable",
+        "is_weekend": False,
+        "history": [],
+    }
+
+
+async def get_fii_dii_async():
+    """get_fii_dii_async function."""
+    hit = C.get("fii_dii")
+    if hit is not None:
+        return hit
+    try:
+        from fastapi.concurrency import run_in_threadpool
+        from datetime import datetime
+
+        res = await run_in_threadpool(fetch_fii_dii)
+        if res and "error" not in res and res.get("fii_net") is not None:
+            date_str = datetime.now().strftime("%d-%b-%Y")
+            formatted = _update_fii_cache_and_format(res["fii_net"], res["dii_net"], date_str)
+            try:
+                import database as DB
+                await DB.save_fii_dii_async(date_str, res["fii_net"], res["dii_net"])
+            except Exception:
+                pass
+            return formatted
+        return _get_fii_fallback("API failed — using last cached data")
+    except Exception as e:
+        logger.error(f"[FII/DII] Fetch failed: {e}")
+        return _get_fii_fallback("API failed — using last cached data")
+
+
+def get_fii_dii():
+    """get_fii_dii function."""
+    hit = C.get("fii_dii")
+    if hit is not None:
+        return hit
+    try:
+        from datetime import datetime
+
+        res = fetch_fii_dii()
+        if res and "error" not in res and res.get("fii_net") is not None:
+            date_str = datetime.now().strftime("%d-%b-%Y")
+            formatted = _update_fii_cache_and_format(res["fii_net"], res["dii_net"], date_str)
+            try:
+                import database as DB
+                DB.save_fii_dii(date_str, res["fii_net"], res["dii_net"])
+            except Exception:
+                pass
+            return formatted
+        return _get_fii_fallback("API failed — using last cached data")
+    except Exception as e:
+        logger.error(f"[FII/DII] Fetch failed (sync): {e}")
+        return _get_fii_fallback("API failed — using last cached data")

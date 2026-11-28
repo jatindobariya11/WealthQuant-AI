@@ -1424,12 +1424,15 @@ class PipelineDB:
                     # Evaluate accuracy
                     was_correct = False
                     sig = pred["signal"]
+                    act_ret = float(actual_return)
                     if sig == "BUY" or sig == "STRONG_BUY":
-                        was_correct = actual_return > 0.005
+                        was_correct = bool(act_ret > 0.005)
                     elif sig == "SELL" or sig == "STRONG_SELL":
-                        was_correct = actual_return < -0.005
+                        was_correct = bool(act_ret < -0.005)
                     elif sig == "NEUTRAL":
-                        was_correct = abs(actual_return) <= 0.005
+                        was_correct = bool(abs(act_ret) <= 0.005)
+                    else:
+                        was_correct = bool(was_correct)
 
                     await conn.execute(
                         """
@@ -1438,8 +1441,8 @@ class PipelineDB:
                         WHERE id = $1
                     """,
                         pred_id,
-                        actual_return,
-                        was_correct,
+                        act_ret,
+                        bool(was_correct),
                     )
 
                     # Look up matching history record and insert into prediction_results

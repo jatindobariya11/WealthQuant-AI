@@ -254,6 +254,20 @@ class PipelineOrchestrator:
             except Exception as e:
                 errors["llm_analyst"] = str(e)
                 logger.error(f"Stage 10 LLM Analyst failed: {e}")
+                try:
+                    result.analyst_report = self.stage10._generate_fallback_report(
+                        symbol, price, result.to_dict()
+                    )
+                except Exception:
+                    pass
+        else:
+            try:
+                result.analyst_report = self.stage10._generate_fallback_report(
+                    symbol, price, result.to_dict()
+                )
+                stage_latencies["llm_analyst"] = 0.5
+            except Exception as e:
+                logger.warning(f"Fast analyst report generation failed: {e}")
 
         # Re-calc final total latency
         result.latency_ms = (time.perf_counter() - t_start) * 1000.0

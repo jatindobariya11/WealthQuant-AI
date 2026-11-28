@@ -1,4 +1,4 @@
-﻿"""
+"""
 WealthQuant V7.2 - Options Research Lab.
 Discovers which real options features have statistically significant predictive power.
 Implements Phases 1 to 5.

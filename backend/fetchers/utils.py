@@ -92,28 +92,10 @@ def _safe(val):
 
 
 def _generate_fallback_df(symbol: str, interval: str) -> pd.DataFrame:
-    base_price = 51200.0 if "BANK" in symbol.upper() else 24400.0
-    freq_str = (
-        "15min"
-        if "15m" in interval
-        else ("1h" if "1h" in interval else ("1D" if "1d" in interval else "5min"))
+    """PROHIBITED: Synthetic candle generation is disallowed under WealthQuant data truth rules."""
+    raise RuntimeError(
+        f"Synthetic candle generation is prohibited for {symbol}. Use genuine market data or explicit DATA_UNAVAILABLE contract."
     )
-    dates = pd.date_range(end=datetime.now(), periods=100, freq=freq_str)
-    np.random.seed(abs(hash(symbol.upper())) % 10000)
-    returns = np.random.normal(0.0001, 0.0015, 100)
-    prices = base_price * np.exp(np.cumsum(returns))
-
-    df = pd.DataFrame(
-        {
-            "Open": prices * (1 - 0.001 * np.random.rand(100)),
-            "High": prices * (1 + 0.002 * np.random.rand(100)),
-            "Low": prices * (1 - 0.002 * np.random.rand(100)),
-            "Close": prices,
-            "Volume": np.random.randint(1000, 50000, 100),
-        },
-        index=dates,
-    )
-    return df
 
 
 def refresh_nse_session():

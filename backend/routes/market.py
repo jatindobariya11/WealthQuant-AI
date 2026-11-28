@@ -1,1 +1,255 @@
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, WebSocket, WebSocketDisconnect, Request\nfrom fastapi.responses import JSONResponse\nimport asyncio\nimport time\nimport json\nimport logging\nfrom typing import Optional\n\n# import whatever is needed\nfrom core.shared_features import *\nimport cache\nimport database as DB\nfrom prediction_engine import *\n\nrouter = APIRouter()\n\n@router.get("/api/market")\nasync def market():\n    """market function.\n\n    Args:\n        None\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = market()\n    """\n    try:\n        return {\n            "global": await run_in_threadpool(get_global_markets),\n            "vix": await run_in_threadpool(get_india_vix),\n            "fii_dii": await get_fii_dii_async(),\n            "timestamp": datetime.utcnow().isoformat() + "Z",\n        }\n    except Exception as e:\n        traceback.print_exc()\n        raise HTTPException(500, detail=str(e))\n\n@router.get("/api/market-context")\nasync def market_context():\n    """market_context function.\n\n    Args:\n        None\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = market_context()\n    """\n    results = {}\n    try:\n        # Run fetchers concurrently without blocking the event loop\n        # get_fii_dii_async handles its own threadpool\n        res = await asyncio.gather(\n            run_in_threadpool(get_global_markets),\n            run_in_threadpool(get_india_vix),\n            get_fii_dii_async(),\n            return_exceptions=True,\n        )\n\n        for idx, key in enumerate(["global", "vix", "fii_dii"]):\n            if isinstance(res[idx], Exception):\n                print(f"[market-context] {key} failed: {res[idx]}")\n                results[key] = _MARKET_CTX_FALLBACKS[key]\n            else:\n                results[key] = res[idx]\n\n    except Exception as e:\n        print(f"[market-context] gather failed: {e}")\n        for key in ["global", "vix", "fii_dii"]:\n            results[key] = _MARKET_CTX_FALLBACKS[key]\n\n    results["timestamp"] = datetime.utcnow().isoformat() + "Z"\n    return results\n\n@router.get("/api/adv-dec")\nasync def adv_dec():\n    """\n    Returns unified NSE+BSE advance/decline data via the market breadth fetcher.\n    Cached with TTL_ADV_DEC. Falls back to empty payload on error.\n    """\n    cache_key = "market_breadth_unified_v2"\n    cached = cache.get(cache_key)\n    if cached:\n        return JSONResponse(content=cached)\n    try:\n        from fastapi.concurrency import run_in_threadpool\n\n        data = await run_in_threadpool(fetch_market_breadth_unified)\n        cache.put(cache_key, data, cache.TTL_ADV_DEC)\n        return JSONResponse(content=data)\n    except Exception as e:\n        traceback.print_exc()\n        return JSONResponse(\n            content={\n                "nse": {},\n                "bse": {},\n                "error": str(e),\n                "timestamp": datetime.utcnow().isoformat() + "Z",\n            }\n        )\n\n@router.get("/api/market/fii-analysis")\nasync def fii_analysis():\n    """fii_analysis function.\n\n    Args:\n        None\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = fii_analysis()\n    """\n    try:\n        return await analyze_fii_trends()\n    except Exception as e:\n        traceback.print_exc()\n        raise HTTPException(500, detail=str(e))\n\n@router.get("/api/fast-signal/{symbol}/{interval}")\nasync def fast_signal(symbol: str, interval: str = "5m"):\n    """\n    FAST endpoint — returns locked signal from PredictionStore or computes core signal.\n    """\n    symbol = symbol.upper()\n    live_rec = prediction_store.get_live(symbol, interval, namespace="fast_signal")\n    if live_rec and live_rec.data:\n        res = dict(live_rec.data)\n        try:\n            loop = asyncio.get_running_loop()\n            ltp_dict = await asyncio.wait_for(\n                loop.run_in_executor(yahoo_pool, get_ltp_with_fallback, symbol),\n                timeout=3.0,\n            )\n        except Exception:\n            ltp_dict = {}\n        res["price"] = ltp_dict.get("ltp") or res.get("price", 0)\n        res["prediction_meta"] = live_rec.to_metadata()\n        return JSONResponse(content=res)\n\n    cache_key = f"fast_signal:{symbol}:{interval}"\n    cached = cache.get(cache_key)\n    if cached:\n        return JSONResponse(content=cached)\n    data = fetch_market_breadth_unified()\n    cache.put("market_breadth_unified_v2", data, cache.TTL_ADV_DEC)\n    return JSONResponse(content=data)\n\n@router.get("/api/sources")\ndef data_sources():\n    """data_sources function.\n\n    Args:\n        None\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = data_sources()\n    """\n    return {\n        "yfinance": {"status": "always_active", "type": "free"},\n        "nse": {"status": "always_active", "type": "free"},\n        "breeze": {\n            "status": "active" if BREEZE_API_KEY else "not_configured",\n            "type": "free_with_demat",\n        },\n        "truedata": {\n            "status": "active" if TRUEDATA_USER else "not_configured",\n            "type": "paid",\n        },\n    }\n\n@router.get("/api/signal-desk/{symbol}/{interval}")\nasync def get_signal_desk_route(symbol: str, interval: str = "1d"):\n    """get_signal_desk_route function.\n\n    Args:\n        symbol (Any): Parameter symbol.\n        interval (Any): Parameter interval.\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = get_signal_desk_route()\n    """\n    from fastapi.concurrency import run_in_threadpool\n\n    data = await run_in_threadpool(build_signaldesk, symbol.upper(), interval)\n    if not data:\n        raise HTTPException(\n            status_code=500, detail="Signal desk failed to generate data"\n        )\n    return JSONResponse(content=data)\n\n@router.get("/api/institutional/{symbol}")\ndef get_institutional_route(symbol: str):\n    """get_institutional_route function.\n\n    Args:\n        symbol (Any): Parameter symbol.\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = get_institutional_route()\n    """\n    return get_institutional_alerts(symbol.upper())\n\n@router.get("/api/gamma-squeeze/{symbol}")\ndef get_gamma_squeeze_route(symbol: str):\n    """get_gamma_squeeze_route function.\n\n    Args:\n        symbol (Any): Parameter symbol.\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = get_gamma_squeeze_route()\n    """\n    sym = symbol.upper()\n    if sym not in gamma_engines:\n        raise HTTPException(status_code=400, detail=f"Symbol {sym} not supported")\n\n    raw = gamma_fetcher.fetch_chain(sym)\n    if not raw:\n        raise HTTPException(status_code=503, detail="NSE unavailable")\n\n    spot, expiry, options = gamma_fetcher.parse_chain(raw, None)\n    if spot == 0:\n        raise HTTPException(status_code=503, detail="Invalid spot price from NSE")\n\n    live_spot, prev_spot, volume_1min, avg_volume_20d, bid_ask_spread = (\n        fetch_live_metrics(sym, spot)\n    )\n\n    gamma_engines[sym].analyze(\n        chain_data=options,\n        spot=live_spot,\n        prev_spot=prev_spot,\n        expiry_days=1.0,\n        volume_1min=volume_1min,\n        avg_volume_20d=avg_volume_20d,\n        bid_ask_spread=bid_ask_spread,\n    )\n    return gamma_engines[sym].get_squeeze_summary()\n
+import asyncio
+import json
+import logging
+import time
+import traceback
+from datetime import datetime, timezone
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
+from core.responses import JSONResponse
+
+import cache
+from api.server import engines as gamma_engines
+from api.server import fetch_live_metrics
+from api.server import fetcher as gamma_fetcher
+from core.thread_pools import yahoo_pool
+from data_fetcher import (
+    BREEZE_API_KEY,
+    TRUEDATA_USER,
+    fetch_market_breadth_unified,
+    fetch_ohlc_and_indicators,
+    get_ltp_with_fallback,
+)
+from data_fetchers import get_fii_dii_async, get_global_markets, get_india_vix
+from institutional_detector import get_institutional_alerts
+from pipeline.prediction_store import prediction_store
+from prediction_engine import analyze_fii_trends
+from signaldesk_engine import build_signaldesk
+
+logger = logging.getLogger("wealthquant.routes.market")
+router = APIRouter()
+
+_MARKET_CTX_FALLBACKS = {
+    "global": {"markets": {}, "bullish_count": 0, "total": 0, "bias": "MIXED"},
+    "vix": {
+        "vix": None,
+        "change_pct": None,
+        "regime": "UNKNOWN",
+        "premium_multiplier": 1.0,
+        "strategy_bias": "NEUTRAL",
+        "history": [],
+    },
+    "fii_dii": {
+        "fii_net": 0,
+        "dii_net": 0,
+        "combined": 0,
+        "fii_bias": "NEUTRAL",
+        "dii_bias": "NEUTRAL",
+        "streak": 0,
+        "streak_note": "",
+        "note": "Data unavailable",
+        "is_weekend": False,
+        "history": [],
+    },
+}
+
+
+@router.get("/api/market")
+async def market():
+    """Aggregated market overview with global indices, VIX, and FII/DII."""
+    try:
+        return {
+            "global": await run_in_threadpool(get_global_markets),
+            "vix": await run_in_threadpool(get_india_vix),
+            "fii_dii": await get_fii_dii_async(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(500, detail=str(e))
+
+
+@router.get("/api/market-context")
+async def market_context():
+    """Concurrent fetch of global markets, India VIX, and FII/DII with 4s timeout protection and 60s caching."""
+    cache_key = "market_context_v2"
+    cached = cache.get(cache_key)
+    if cached:
+        return cached
+
+    results = {}
+    try:
+        coros = [
+            asyncio.wait_for(run_in_threadpool(get_global_markets), timeout=4.0),
+            asyncio.wait_for(run_in_threadpool(get_india_vix), timeout=4.0),
+            asyncio.wait_for(get_fii_dii_async(), timeout=8.0),
+        ]
+        res = await asyncio.gather(*coros, return_exceptions=True)
+
+        for idx, key in enumerate(["global", "vix", "fii_dii"]):
+            if isinstance(res[idx], Exception):
+                logger.warning(f"[market-context] {key} failed or timed out: {res[idx]}")
+                results[key] = _MARKET_CTX_FALLBACKS[key]
+            else:
+                results[key] = res[idx]
+
+    except Exception as e:
+        logger.error(f"[market-context] gather failed: {e}")
+        for key in ["global", "vix", "fii_dii"]:
+            results[key] = _MARKET_CTX_FALLBACKS[key]
+
+    results["timestamp"] = datetime.now(timezone.utc).isoformat()
+    cache.put(cache_key, results, 60)
+    return results
+
+
+@router.get("/api/adv-dec")
+async def adv_dec():
+    """Unified NSE+BSE advance/decline market breadth."""
+    cache_key = "market_breadth_unified_v2"
+    cached = cache.get(cache_key)
+    if cached:
+        return JSONResponse(content=cached)
+    try:
+        data = await run_in_threadpool(fetch_market_breadth_unified)
+        cache.put(cache_key, data, cache.TTL_ADV_DEC)
+        return JSONResponse(content=data)
+    except Exception as e:
+        traceback.print_exc()
+        return JSONResponse(
+            content={
+                "nse": {},
+                "bse": {},
+                "error": str(e),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+
+
+@router.get("/api/market/fii-analysis")
+async def fii_analysis():
+    """FII trend analysis."""
+    try:
+        return await analyze_fii_trends()
+    except Exception as e:
+        traceback.print_exc()
+        raise HTTPException(500, detail=str(e))
+
+
+@router.get("/api/fast-signal/{symbol}/{interval}")
+async def fast_signal(symbol: str, interval: str = "5m"):
+    """FAST endpoint — returns locked signal from PredictionStore or computes core signal."""
+    symbol = symbol.upper()
+    live_rec = prediction_store.get_live(symbol, interval, namespace="fast_signal")
+    if live_rec and live_rec.data:
+        res = dict(live_rec.data)
+        try:
+            loop = asyncio.get_running_loop()
+            ltp_dict = await asyncio.wait_for(
+                loop.run_in_executor(yahoo_pool, get_ltp_with_fallback, symbol),
+                timeout=3.0,
+            )
+        except Exception:
+            ltp_dict = {}
+        res["price"] = ltp_dict.get("ltp") or res.get("price", 0)
+        res["prediction_meta"] = live_rec.to_metadata()
+        return JSONResponse(content=res)
+
+    cache_key = f"fast_signal:{symbol}:{interval}"
+    cached = cache.get(cache_key)
+    if cached:
+        return JSONResponse(content=cached)
+
+    try:
+        data = await run_in_threadpool(fetch_ohlc_and_indicators, symbol, interval)
+        if data:
+            cache.put(cache_key, data, cache.TTL_MULTI_TF)
+            return JSONResponse(content=data)
+        raise HTTPException(status_code=503, detail="Unable to fetch signal data")
+    except Exception as e:
+        logger.error(f"fast_signal failed for {symbol}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/sources")
+def data_sources():
+    """Status of configured data sources."""
+    return {
+        "yfinance": {"status": "always_active", "type": "free"},
+        "nse": {"status": "always_active", "type": "free"},
+        "breeze": {
+            "status": "active" if BREEZE_API_KEY else "not_configured",
+            "type": "free_with_demat",
+        },
+        "truedata": {
+            "status": "active" if TRUEDATA_USER else "not_configured",
+            "type": "paid",
+        },
+    }
+
+
+@router.get("/api/signal-desk/{symbol}/{interval}")
+async def get_signal_desk_route(symbol: str, interval: str = "1d"):
+    """Full quantitative signal desk payload with 60s TTL caching."""
+    sym = symbol.upper()
+    cache_key = f"signal_desk:{sym}:{interval}"
+    cached = cache.get(cache_key)
+    if cached:
+        return JSONResponse(content=cached)
+    try:
+        data = await run_in_threadpool(build_signaldesk, sym, interval)
+        if not data:
+            raise HTTPException(
+                status_code=500, detail="Signal desk failed to generate data"
+            )
+        cache.put(cache_key, data, 60)
+        return JSONResponse(content=data)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Signal desk failed for {symbol}: {e}")
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/institutional/{symbol}")
+def get_institutional_route(symbol: str):
+    """Institutional flow alerts."""
+    try:
+        return get_institutional_alerts(symbol.upper())
+    except Exception as e:
+        logger.error(f"Institutional alerts failed for {symbol}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/api/gamma-squeeze/{symbol}")
+def get_gamma_squeeze_route(symbol: str):
+    """Gamma squeeze analysis for index option chains."""
+    sym = symbol.upper()
+    if sym not in gamma_engines:
+        raise HTTPException(status_code=400, detail=f"Symbol {sym} not supported")
+
+    raw = gamma_fetcher.fetch_chain(sym)
+    if not raw:
+        raise HTTPException(status_code=503, detail="NSE unavailable")
+
+    spot, expiry, options = gamma_fetcher.parse_chain(raw, None)
+    if spot == 0:
+        raise HTTPException(status_code=503, detail="Invalid spot price from NSE")
+
+    live_spot, prev_spot, volume_1min, avg_volume_20d, bid_ask_spread = (
+        fetch_live_metrics(sym, spot)
+    )
+
+    gamma_engines[sym].analyze(
+        chain_data=options,
+        spot=live_spot,
+        prev_spot=prev_spot,
+        expiry_days=1.0,
+        volume_1min=volume_1min,
+        avg_volume_20d=avg_volume_20d,
+        bid_ask_spread=bid_ask_spread,
+    )
+    return gamma_engines[sym].get_squeeze_summary()

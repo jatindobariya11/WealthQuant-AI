@@ -1,18 +1,25 @@
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, WebSocket, WebSocketDisconnect, Request
-from fastapi.responses import JSONResponse
-import asyncio
-import time
-import json
 import logging
+import traceback
 from typing import Optional
 
-# import whatever is needed
-from core.shared_features import *
-import cache
-import database as DB
-from prediction_engine import *
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from core.responses import JSONResponse
+import yfinance as yf
 
+from alpha_vantage import get_daily_ohlcv, get_overview, get_quote
+from core.limiter import limiter
+from core.security import verify_token
+from groww_api import (
+    get_groww_quote,
+    get_holdings,
+    get_order_book,
+    get_positions,
+    place_order,
+)
+
+logger = logging.getLogger("wealthquant.routes.providers")
 router = APIRouter()
+
 
 @router.get("/api/av/quote/{symbol}")
 def av_quote(symbol: str):
@@ -20,12 +27,13 @@ def av_quote(symbol: str):
     try:
         result = get_quote(symbol.upper())
         if result.get("rate_limit") or not result:
-            print(f"[Fallback] AV quote failed for {symbol}. Using Groww.")
+            logger.info(f"[Fallback] AV quote failed for {symbol}. Using Groww.")
             return get_groww_quote(symbol.upper())
         return result
     except Exception as e:
-        print(f"[Fallback] AV quote error: {e}")
+        logger.warning(f"[Fallback] AV quote error: {e}")
         return get_groww_quote(symbol.upper())
+
 
 @router.get("/api/av/ohlcv/{symbol}")
 def av_ohlcv(symbol: str, outputsize: str = Query("compact")):
@@ -33,7 +41,7 @@ def av_ohlcv(symbol: str, outputsize: str = Query("compact")):
     try:
         df = get_daily_ohlcv(symbol.upper(), outputsize)
         if df.empty:
-            print(f"[Fallback] AV OHLCV empty for {symbol}. Using yfinance.")
+            logger.info(f"[Fallback] AV OHLCV empty for {symbol}. Using yfinance.")
             yf_sym = symbol.upper() + ".NS" if "." not in symbol else symbol.upper()
             yf_df = yf.download(yf_sym, period="1mo", interval="1d", progress=False)
             if yf_df.empty:
@@ -51,6 +59,7 @@ def av_ohlcv(symbol: str, outputsize: str = Query("compact")):
         traceback.print_exc()
         raise HTTPException(500, detail=str(e))
 
+
 @router.get("/api/av/overview/{symbol}")
 def av_overview(symbol: str):
     """Fundamental data from Alpha Vantage."""
@@ -64,6 +73,7 @@ def av_overview(symbol: str):
         return result
     except Exception as e:
         return {"symbol": symbol, "error": str(e)}
+
 
 @router.get("/api/groww/quote/{symbol}")
 def groww_quote(symbol: str):
@@ -81,6 +91,7 @@ def groww_quote(symbol: str):
         traceback.print_exc()
         raise HTTPException(500, detail=str(e))
 
+
 @router.get("/api/groww/holdings", dependencies=[Depends(verify_token)])
 @limiter.limit("30/minute")
 def groww_holdings(request: Request):
@@ -90,6 +101,7 @@ def groww_holdings(request: Request):
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(500, detail=str(e))
+
 
 @router.get("/api/groww/positions", dependencies=[Depends(verify_token)])
 @limiter.limit("30/minute")
@@ -101,6 +113,7 @@ def groww_positions(request: Request):
         traceback.print_exc()
         raise HTTPException(500, detail=str(e))
 
+
 @router.get("/api/groww/orders", dependencies=[Depends(verify_token)])
 @limiter.limit("30/minute")
 def groww_orders(request: Request):
@@ -110,6 +123,7 @@ def groww_orders(request: Request):
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(500, detail=str(e))
+
 
 @router.post("/api/groww/order", dependencies=[Depends(verify_token)])
 @limiter.limit("5/minute")
@@ -132,4 +146,3 @@ def groww_place_order(
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(500, detail=str(e))
-

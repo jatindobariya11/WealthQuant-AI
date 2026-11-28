@@ -25,6 +25,43 @@
       Learn how to configure a non-root public URL by running `npm run build`.
     -->
     <title>React App</title>
+    <!-- React 19 devtools User Timing guard: prevents DataCloneError during component diffing -->
+    <script>
+      (function() {
+        function wrapMeasure(target) {
+          if (!target || typeof target.measure !== 'function') return;
+          var orig = target.measure;
+          target.measure = function(name, startOrMeasureOptions, endMark) {
+            try {
+              return orig.apply(this, arguments);
+            } catch (err) {
+              try {
+                if (startOrMeasureOptions && typeof startOrMeasureOptions === 'object') {
+                  var safe = {};
+                  for (var k in startOrMeasureOptions) {
+                    if (k !== 'detail' && Object.prototype.hasOwnProperty.call(startOrMeasureOptions, k)) {
+                      safe[k] = startOrMeasureOptions[k];
+                    }
+                  }
+                  return orig.call(this, name, safe, endMark);
+                }
+                return orig.call(this, name);
+              } catch (_) {
+                return undefined;
+              }
+            }
+          };
+        }
+        if (typeof window !== 'undefined') {
+          if (window.Performance && window.Performance.prototype) {
+            wrapMeasure(window.Performance.prototype);
+          }
+          if (window.performance) {
+            wrapMeasure(window.performance);
+          }
+        }
+      })();
+    </script>
   </head>
   <body>
     <noscript>You need to enable JavaScript to run this app.</noscript>

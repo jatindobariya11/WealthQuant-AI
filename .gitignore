@@ -1,26 +1,14 @@
-# Python
+# Python & Coverage
 __pycache__/
-*.pyc
-venv/
-env/
-
-# Node
-node_modules/
-
-# Environment
-.env
-.env.*
-
-# PostgreSQL
-backend/pg_local/
-
-# Logs
-*.log
-
-# Cache
-.cache/
+*.py[cod]
+*$py.class
+*.egg-info/
 .pytest_cache/
-
+.coverage
+backend/.coverage
+coverage.xml
+backend/coverage.xml
+htmlcov/
 
 # Virtual environments
 .venv/
@@ -30,30 +18,83 @@ backend/.venv/
 
 # Node
 node_modules/
+frontend/build/
 
-# PostgreSQL
-backend/pg_local/
-
-# Environment
+# Environment & Secrets
 .env
 .env.*
+!.env.example
 
-# Logs
+# NSE Cookies & Runtime Cache
+backend/nse_cookies.json
+backend/fii_cache.json
+backend/fetchers/fii_cache.json
+
+# PostgreSQL & Local Database Exports
+backend/pg_local/
+wealthquant_database_export.xlsx
+*.xlsx
+query.sql
+
+# Logs & Temp
 *.log
+*.tmp
+*.bak
 
-# AI agent files
+# Temporary Linter, Static Analysis & Debug Outputs
+backend/bandit_results.json
+bandit_ruff.json
+ble001_summary.txt
+ble_main.txt
+backend/ruff_unused_imports.txt
+backend/debug_signal_report.csv
+backend/endpoint_test_summary.json
+backend/database_health_report.json
+backend/*_report.csv
+backend/requirements_utf8.txt
+test.json
+
+# Vendored / Accidental Local Directories
+backend/yfinance/
+backend/backend/
+
+# Cache & IDE / AI Agent Settings
+.cache/
+.vscode/
+.idea/
 .agents/
 
-# GitHub Actions
-.github/
-
-# Project reports and audit documentation
-ALPHA_DISCOVERY.md
-ALPHA_VERIFICATION_REPORT.md
-API_AUDIT_REPORT.md
-API_REFERENCE.md
-API_CONTRACT_VALIDATION.md
-API_VERIFICATION_REPORT.md
-ARCHITECTURE_CONSISTENCY.md
-BACKEND_DEBUG_AUDIT.md
-CACHE_ARCHITECTURE.md
+# Private & Generated Reports (preserve README.md, docs/, reports/repository_cleanup/)
+reports/stabilization/
+backend/*_REPORT.md
+backend/BACKTEST_REPORT_*.md
+/*_REPORT.md
+/*_AUDIT.md
+/*_CERTIFICATE.md
+/*_PLAN.md
+/*_MATRIX.md
+/*_ROADMAP.md
+/*_REGISTRY.md
+/*_STATISTICS.md
+/*_LOG.md
+/*_MANUAL.md
+/*_DASHBOARD.md
+/*_DIAGRAMS.md
+/*_GRAPH.md
+/*_ARCHITECTURE.md
+/*_GUIDE.md
+/*_SCORE.md
+/*_APPROVAL.md
+/*_EVIDENCE.md
+/*_RECOVERY.md
+/*_TESTS.md
+/SPRINT*.md
+/FIX_ORDER.md
+/RUNBOOK.md
+/PRE_COMMIT*.md
+/PREDICTION_ENGINE.md
+/INCUBATION_PLATFORM.md
+/REPLAY_ENGINE.md
+/RESEARCH_PLATFORM.md
+/LEGACY_MODULES_REPORT.md
+/LINT_GOVERNANCE.md

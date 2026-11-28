@@ -1,1 +1,1157 @@
-"""\nsignaldesk_engine.py\nMain orchestrator. Imports ONLY from: base_indicators, data_fetchers,\noptions_analyzer, constants, cache. No circular deps.\n\nPerformance: Uses ThreadPoolExecutor to run 7 external data calls\nin parallel (~3s instead of ~15s sequential).\n"""\n\nimport os\nimport sys\n\nsys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))\n\nimport threading\nimport time as _time\n\nfrom signal_engine.contributors import (\n    OptionsContributor, BreadthContributor, VolatilityContributor,\n    MacroContributor, InstitutionalContributor, RegimeContributor, TechnicalContributor\n)\n\n_CONTRIBUTORS = [\n    OptionsContributor(),\n    BreadthContributor(),\n    VolatilityContributor(),\n    MacroContributor(),\n    InstitutionalContributor(),\n    RegimeContributor(),\n    TechnicalContributor(),\n]\n\nfrom datetime import datetime\n\nimport numpy as np\nimport pandas as pd\n\nimport cache as C\nimport yfinance as yf\nfrom base_indicators import (\n    build_chart_records,\n    calc_adx,\n    calc_atr,\n    calc_bb,\n    calc_ema,\n    calc_entry_exit,\n    calc_macd,\n    calc_rsi,\n    calc_sr_levels,\n    calc_stoch_rsi,\n    calc_tech_score_adx,\n    calc_vol_ratio,\n    candle_pattern,\n    candle_pattern_series,\n    safe,\n)\nfrom constants import SYM_MAP\nfrom data_fetchers import (\n    get_fii_dii,\n    get_global_markets,\n    get_india_vix,\n    get_multi_tf,\n    get_news_sentiment,\n)\n\n_adv_dec_cache = {"data": None, "ts": 0}\n_adv_dec_lock = threading.Lock()\n_CACHE_TTL = 900  # 15 min\n\n\ndef get_advance_decline_cached(symbol):\n    """FIX #8 — cached so it doesn't slow every request."""\n    now = _time.time()\n    with _adv_dec_lock:\n        if _adv_dec_cache["data"] and (now - _adv_dec_cache["ts"]) < _CACHE_TTL:\n            return _adv_dec_cache["data"]\n\n    from constants import NIFTY_50\n\n    advances = declines = unchanged = 0\n    # Batch download instead of 20 individual Ticker calls\n    try:\n        syms_str = " ".join(NIFTY_50[:20])\n        df = yf.download(\n            syms_str,\n            period="5d",\n            interval="1d",\n            progress=False,\n            auto_adjust=True,\n            group_by="ticker",\n            timeout=15,\n        )\n        if not df.empty:\n            df = df.loc[~df.index.duplicated(keep="last")]\n\n        for sym in NIFTY_50[:20]:\n            try:\n                sub = pd.DataFrame()\n                if isinstance(df.columns, pd.MultiIndex):\n                    if sym in df.columns.get_level_values(0):\n                        sub = df[sym].dropna(subset=["Close"])\n                elif sym in df.columns:\n                    sub = df[[sym]].dropna()\n\n                if len(sub) >= 2:\n                    # Flatten columns if MultiIndex\n                    if isinstance(sub.columns, pd.MultiIndex):\n                        for i in range(sub.columns.nlevels):\n                            if "Close" in sub.columns.get_level_values(i):\n                                sub.columns = sub.columns.get_level_values(i)\n                                break\n\n                    last = float(sub["Close"].iloc[-1])\n                    prev = float(sub["Close"].iloc[-2])\n                    chg = (last - prev) / prev * 100\n                    if chg > 0.1:\n                        advances += 1\n                    elif chg < -0.1:\n                        declines += 1\n                    else:\n                        unchanged += 1\n                else:\n                    unchanged += 1\n            except (TypeError, KeyError, IndexError, ValueError, AttributeError):\n                unchanged += 1\n    except Exception:\n        # Fallback: return neutral\n        advances = 10\n        declines = 10\n        unchanged = 0\n\n    total = max(1, advances + declines + unchanged)\n    result = {\n        "advances": advances,\n        "declines": declines,\n        "unchanged": unchanged,\n        "total": total,\n        "mood": (\n            "BULLISH"\n            if advances > declines * 1.5\n            else "BEARISH"\n            if declines > advances * 1.5\n            else "NEUTRAL"\n        ),\n        "advance_pct": round(advances / total * 100, 1),\n        "note": "Sample of 20 Nifty stocks",\n    }\n    with _adv_dec_lock:\n        _adv_dec_cache["data"] = result\n        _adv_dec_cache["ts"] = _time.time()\n    return result\n\n\ndef map_confidence(score):\n    """\n    Converts a raw signal score (-10 to +10) into a labeled confidence object.\n    Used for UI badges and color-coding.\n    """\n    abs_score = abs(score)\n    if abs_score >= 7:\n        label = "HIGH"\n    elif abs_score >= 4:\n        label = "MEDIUM"\n    else:\n        label = "LOW"\n    return {"label": label, "score": score}\n\n\ndef score_signal(tech, mtf, vix, global_bias, fii=0, oi=0, news=0, quant_conf=0):\n    """FIX #34 — quant confidence now feeds into signal score."""\n    s = {\n        "TECH": max(-6, min(6, tech)),\n        "OI": max(-4, min(4, oi)),\n        "NEWS": max(-2, min(2, news)),\n        "MTF": -2 if "BEAR" in (mtf or "") else 2 if "BULL" in (mtf or "") else 0,\n        "GLOBAL": 2\n        if global_bias == "BULLISH"\n        else -2\n        if global_bias == "BEARISH"\n        else 0,\n        "VIX": -2 if (vix or 16) > 20 else -1 if (vix or 16) > 16 else 1,\n        "FII": 2 if fii > 500 else -2 if fii < -500 else 0,\n        "QUANT": (\n            2\n            if quant_conf >= 0.75\n            else 1\n            if quant_conf >= 0.4\n            # FIX #34\n            else -1\n            if quant_conf <= -0.4\n            else -2\n            if quant_conf <= -0.75\n            else 0\n        ),\n    }\n    total = sum(s.values())\n    conf_obj = map_confidence(total)\n\n    if total >= 7:\n        sig, urg = "BUY_CALL", "NOW"\n    elif total >= 4:\n        sig, urg = "BUY_CALL", "WAIT_CONFIRM"\n    elif total <= -7:\n        sig, urg = "BUY_PUT", "NOW"\n    elif total <= -4:\n        sig, urg = "BUY_PUT", "WAIT_CONFIRM"\n    else:\n        sig, urg = "NO_TRADE", "WAIT"\n\n    return {\n        "signal": sig,\n        "urgency": urg,\n        "confidence": conf_obj,\n        "score": total,\n        "breakdown": s,\n    }\n\n\ndef get_economic_calendar():\n    """get_economic_calendar function.\n\n    Args:\n        None\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = get_economic_calendar()\n    """\n    today = datetime.now()\n    is_exp = today.weekday() <= 3\n    days_thu = max(0, 3 - today.weekday())\n    events = [\n        {"date": "Every Thursday", "event": "NSE weekly F&O expiry", "impact": "HIGH"},\n        {\n            "date": "Last Thursday/month",\n            "event": "NSE monthly expiry",\n            "impact": "HIGH",\n        },\n        {"date": "Quarterly", "event": "RBI monetary policy", "impact": "HIGH"},\n        {"date": "Quarterly", "event": "Corporate earnings", "impact": "MEDIUM"},\n        {"date": "Annual Feb 1", "event": "Union Budget", "impact": "EXTREME"},\n    ]\n    upcoming = []\n    if days_thu <= 3:\n        upcoming.append(\n            {"event": "Weekly F&O expiry", "days_away": days_thu, "impact": "HIGH"}\n        )\n    return {\n        "events": events,\n        "upcoming": upcoming,\n        "note": "Expiry week — elevated volatility" if is_exp else "",\n    }\n\n\ndef _compute_market_context(df, price):\n    closes = df["Close"]\n    rsi_v = safe(calc_rsi(closes).iloc[-1])\n    macd_l, macd_s, macd_h = calc_macd(closes)\n    bb_u, bb_m, bb_l = calc_bb(closes)\n    stoch_k = safe(calc_stoch_rsi(closes).iloc[-1])\n    ema9 = safe(calc_ema(closes, 9).iloc[-1])\n    ema20 = safe(calc_ema(closes, 20).iloc[-1])\n    ema50 = safe(calc_ema(closes, 50).iloc[-1])\n    atr_v = safe(calc_atr(df).iloc[-1])\n    adx_s, pos_di, neg_di = calc_adx(df)\n    adx_v = safe(adx_s.iloc[-1])\n    candle = candle_pattern(df)\n    prev = safe(closes.iloc[-2])\n    chg = round((price - prev) / prev * 100, 2) if (price and prev) else 0\n    vr = calc_vol_ratio(df)\n    vol_ma20 = float(df["Volume"].rolling(20).mean().iloc[-1]) if not df.empty else 0\n    vol_current = float(df["Volume"].iloc[-1]) if not df.empty else 0\n    vol_confirms = bool(vol_current > vol_ma20)\n    levels = calc_sr_levels(df)\n\n    ts = 0\n    if rsi_v:\n        ts += (\n            3\n            if rsi_v < 30\n            else 2\n            if rsi_v < 45\n            else -1\n            if rsi_v > 65\n            else -3\n            if rsi_v > 75\n            else 0\n        )\n    mn = safe(macd_l.iloc[-1])\n    mp = safe(macd_l.iloc[-2])\n    sn = safe(macd_s.iloc[-1])\n    sp = safe(macd_s.iloc[-2])\n    if mn and sn:\n        if (mp or 0) < (sp or 0) and mn > sn:\n            ts += 3\n        elif (mp or 0) > (sp or 0) and mn < sn:\n            ts -= 3\n        elif mn > sn:\n            ts += 1\n        else:\n            ts -= 1\n    if price and ema20:\n        ts += 1 if price > ema20 else -1\n    if vr and vr > 1.5:\n        ts += 1 if chg > 0 else -1\n    ts = calc_tech_score_adx(ts, adx_v)\n\n    stoch_d = safe(\n        calc_ema(\n            pd.Series(\n                df["Stoch_K"] if "Stoch_K" in df.columns else calc_stoch_rsi(closes)\n            ),\n            3,\n        ).iloc[-1]\n    )\n\n    c5_p = safe(closes.iloc[-6]) if len(closes) > 6 else None\n    c15_p = safe(closes.iloc[-16]) if len(closes) > 16 else None\n    c30_p = safe(closes.iloc[-31]) if len(closes) > 31 else None\n    c5 = round((price - c5_p) / c5_p * 100, 3) if (price and c5_p) else 0\n    c15 = round((price - c15_p) / c15_p * 100, 3) if (price and c15_p) else 0\n    c30 = round((price - c30_p) / c30_p * 100, 3) if (price and c30_p) else 0\n\n    candle_momentum = {\n        "score": 1 if chg > 0 else -1 if chg < 0 else 0,\n        "bias": "BULLISH" if chg > 0 else "BEARISH" if chg < 0 else "NEUTRAL",\n        "c5": c5,\n        "c15": c15,\n        "c30": c30,\n        "movement": "UP"\n        if (c5 or 0) > 0.3\n        else "DOWN"\n        if (c5 or 0) < -0.3\n        else "SIDEWAYS",\n    }\n\n    df["RSI"] = calc_rsi(closes)\n    df["MACD"] = macd_l\n    df["MACD_Signal"] = macd_s\n    df["MACD_Hist"] = macd_h\n    df["BB_Upper"] = bb_u\n    df["BB_Mid"] = bb_m\n    df["BB_Lower"] = bb_l\n    df["EMA_9"] = calc_ema(closes, 9)\n    df["EMA_20"] = calc_ema(closes, 20)\n    df["EMA_50"] = calc_ema(closes, 50)\n    df["Stoch_K"] = calc_stoch_rsi(closes)\n    df["ADX"] = adx_s\n    df["+DI"] = pos_di\n    df["-DI"] = neg_di\n    df["Pattern"] = candle_pattern_series(df)\n\n    CHART_COLS = [\n        "Open",\n        "High",\n        "Low",\n        "Close",\n        "Volume",\n        "RSI",\n        "MACD",\n        "MACD_Signal",\n        "MACD_Hist",\n        "BB_Upper",\n        "BB_Mid",\n        "BB_Lower",\n        "EMA_9",\n        "EMA_20",\n        "EMA_50",\n        "Stoch_K",\n        "ADX",\n        "+DI",\n        "-DI",\n        "Pattern",\n    ]\n    chart = build_chart_records(df, CHART_COLS, n=120)\n\n    sup_str = f"₹{levels['support'][0]['level']:,.0f}" if levels["support"] else "—"\n    res_str = (\n        f"₹{levels['resistance'][0]['level']:,.0f}" if levels["resistance"] else "—"\n    )\n\n    market_overview = {\n        "price": price,\n        "trend": "DOWNTREND" if ts < 0 else "UPTREND" if ts > 0 else "SIDEWAYS",\n        "candle": candle,\n        "volume": {\n            "current": int(vol_current) if not np.isnan(vol_current) else 0,\n            "avg_20": int(vol_ma20) if not np.isnan(vol_ma20) else 0,\n            "ratio": vr,\n            "confirms": vol_confirms,\n            "note": "High Volume" if vol_confirms and (vr or 0) > 1.5 else "Normal",\n        },\n        "ema": {"9": ema9, "20": ema20, "50": ema50},\n        "rsi": rsi_v,\n        "stoch_rsi": stoch_k,\n        "macd_histogram": safe(macd_h.iloc[-1]),\n        "macd_line": safe(macd_l.iloc[-1]),\n        "signal_line": safe(macd_s.iloc[-1]),\n        "macd": safe(macd_l.iloc[-1]),\n        "macd_signal": safe(macd_s.iloc[-1]),\n        "bb_upper": safe(bb_u.iloc[-1]),\n        "bb_mid": safe(bb_m.iloc[-1]),\n        "bb_lower": safe(bb_l.iloc[-1]),\n        "stoch_k": stoch_k,\n        "stoch_d": stoch_d,\n        "atr": atr_v,\n        "vol_ratio": vr,\n        "volatility_pct": round(abs(chg), 2),\n        "adx": adx_v,\n        "pos_di": safe(pos_di.iloc[-1]),\n        "neg_di": safe(neg_di.iloc[-1]),\n        "support": sup_str,\n        "resistance": res_str,\n    }\n\n    return {\n        "ts": ts,\n        "chg": chg,\n        "levels": levels,\n        "atr_v": atr_v,\n        "candle": candle,\n        "rsi_v": rsi_v,\n        "mn": mn,\n        "sn": sn,\n        "vol_confirms": vol_confirms,\n        "stoch_k": stoch_k,\n        "stoch_d": stoch_d,\n        "sup_str": sup_str,\n        "res_str": res_str,\n        "chart": chart,\n        "market_overview": market_overview,\n        "candle_momentum": candle_momentum,\n    }\n\n\ndef _compute_options_sentiment(opts_data):\n    return {"oi_score": opts_data.get("oi_score", 0), "atm_iv": opts_data.get("atm_iv")}\n\n\ndef _compute_breadth_metrics(news_data):\n    return news_data.get("score", 0)\n\n\ndef _compute_regime_signal(\n    ts,\n    mtf_data,\n    vix_data,\n    global_data,\n    fii_data,\n    oi_score,\n    news_score,\n    quant_conf,\n    quant_data,\n):\n    fii_net = fii_data.get("fii_net", 0)\n    sig_data = score_signal(\n        ts,\n        mtf_data.get("alignment"),\n        vix_data.get("vix"),\n        global_data.get("bias"),\n        fii_net,\n        oi_score,\n        news_score,\n        quant_conf,\n    )\n    is_long_initial = ts >= 0\n    fii_aligned = bool(\n        (is_long_initial and (fii_net or 0) > 0)\n        or (not is_long_initial and (fii_net or 0) < 0)\n    )\n    final_score = sig_data["score"]\n    if fii_aligned:\n        final_score += 1 if is_long_initial else -1\n\n    conf_obj = map_confidence(final_score)\n    if final_score >= 7:\n        signal, urgency = "BUY_CALL", "NOW"\n    elif final_score >= 4:\n        signal, urgency = "BUY_CALL", "WAIT_CONFIRM"\n    elif final_score <= -7:\n        signal, urgency = "BUY_PUT", "NOW"\n    elif final_score <= -4:\n        signal, urgency = "BUY_PUT", "WAIT_CONFIRM"\n    else:\n        signal, urgency = "NO_TRADE", "WAIT"\n\n    sig_data.update(\n        {\n            "signal": signal,\n            "urgency": urgency,\n            "confidence": conf_obj,\n            "score": final_score,\n        }\n    )\n    is_long = final_score >= 0\n    mtf_data["aligned"] = (\n        "BULL" in mtf_data.get("alignment", "")\n        if is_long\n        else "BEAR" in mtf_data.get("alignment", "")\n    )\n    return sig_data, is_long, fii_aligned\n\n\ndef _compute_trade_levels(price, levels, atr_v, signal):\n    ds = (\n        round(abs(price - levels["support"][0]["level"]) / price * 100, 2)\n        if levels["support"]\n        else None\n    )\n    dr = (\n        round(abs(levels["resistance"][0]["level"] - price) / price * 100, 2)\n        if levels["resistance"]\n        else None\n    )\n    ns = ds is not None and ds < 0.5\n    nr = dr is not None and dr < 0.5\n    zone = "NEAR SUPPORT" if ns else "NEAR RESISTANCE" if nr else "MID RANGE"\n\n    entry_exit = calc_entry_exit(price, atr_v, signal)\n\n    sr_zone = {\n        "support_str": f"₹{levels['support'][0]['level']:,.0f}"\n        if levels["support"]\n        else "—",\n        "resistance_str": f"₹{levels['resistance'][0]['level']:,.0f}"\n        if levels["resistance"]\n        else "—",\n        "dist_to_support": ds,\n        "dist_to_resistance": dr,\n        "zone": zone,\n        "near_support": ns,\n        "near_resistance": nr,\n    }\n    return entry_exit, sr_zone, ns, nr\n\n\ndef _compute_risk_metrics(ts, vix_data, levels, price, atr_v):\n    monday_today = datetime.now().weekday()\n    days_thu = (3 - monday_today) % 7\n    rules = [\n        "Never trade in first 30 min (9:15–9:45 IST)",\n        f"Trend: {'DOWNTREND' if ts < 0 else 'UPTREND'} — confirm direction after 9:45",\n        f"PUT only if price breaks BELOW ₹{round((levels['support'][0]['level'] if levels['support'] else price - 50), 0)}",\n        f"CALL only if price breaks ABOVE ₹{round((levels['resistance'][0]['level'] if levels['resistance'] else price + 50), 0)}",\n    ]\n    if (vix_data.get("vix") or 0) > 20:\n        rules.append("VIX elevated — reduce size or use spreads")\n\n    monday = {\n        "trend": "DOWNTREND" if ts < 0 else "UPTREND",\n        "put_trigger": round(\n            (\n                levels["support"][0]["level"]\n                - (atr_v if atr_v is not None else 0.0) * 0.5\n            )\n            if levels["support"]\n            else price - 50,\n            0,\n        ),\n        "call_trigger": round(\n            (\n                levels["resistance"][0]["level"]\n                + (atr_v if atr_v is not None else 0.0) * 0.5\n            )\n            if levels["resistance"]\n            else price + 50,\n            0,\n        ),\n        "support": round(levels["support"][0]["level"], 0)\n        if levels["support"]\n        else None,\n        "resistance": round(levels["resistance"][0]["level"], 0)\n        if levels["resistance"]\n        else None,\n        "rules": [r for r in rules if r],\n    }\n    return monday\n\n\ndef _compute_summary(\n    is_long,\n    ns,\n    nr,\n    sup_str,\n    res_str,\n    vix_data,\n    rsi_v,\n    mn,\n    sn,\n    vol_confirms,\n    global_data,\n    fii_aligned,\n    sig_data,\n    entry_exit,\n):\n    reasons = []\n    if ns:\n        reasons.append(\n            f"Price is currently testing significant support at {sup_str}. Historical data suggests a high probability of a bounce from this zone."\n        )\n    elif nr:\n        reasons.append(\n            f"Price is encountering heavy resistance near {res_str}. A failure to break above could lead to a short-term pullback."\n        )\n\n    vix_v = vix_data.get("vix")\n    if vix_v and vix_v > 19:\n        reasons.append(\n            f"Elevated India VIX ({vix_v}) signals high market anxiety. Expect erratic price action and prioritize capital protection."\n        )\n    elif vix_v and vix_v < 13:\n        reasons.append(\n            "Low VIX environment suggests market complacency; ideal for steady trend-following strategies."\n        )\n\n    if is_long:\n        if rsi_v and rsi_v < 40:\n            reasons.append(\n                "RSI is in the accumulation zone, indicating a potential 'buy-the-dip' opportunity as the asset is oversold."\n            )\n        elif rsi_v and rsi_v > 60:\n            reasons.append(\n                "Strong bullish momentum is confirmed by RSI holding above 60, suggesting the trend has more room to run."\n            )\n        if (mn or 0) > (sn or 0):\n            reasons.append(\n                "A bullish MACD crossover has been detected, signaling an acceleration in upward price momentum."\n            )\n        if vol_confirms:\n            reasons.append(\n                "Rising volume validates the current price move, suggesting strong participation from larger market players."\n            )\n        if global_data.get("bias") == "BULLISH":\n            reasons.append(\n                "Positive global market sentiment (S&P 500/Nasdaq) is providing a favorable tailwind for Indian indices."\n            )\n        if fii_aligned:\n            reasons.append(\n                "FII net flows are positive and aligned with the current price direction, providing institutional validation."\n            )\n    else:\n        if rsi_v and rsi_v > 60:\n            reasons.append(\n                "RSI is showing overbought conditions, suggesting a high probability of mean reversion to the downside."\n            )\n        elif rsi_v and rsi_v < 40:\n            reasons.append(\n                "Bearish momentum is intensifying as RSI stays below 40, indicating sellers are firmly in control."\n            )\n        if (mn or 0) < (sn or 0):\n            reasons.append(\n                "A bearish MACD crossover suggests continued downside pressure in the near term."\n            )\n        if vol_confirms:\n            reasons.append(\n                "Increased selling volume on price drops indicates aggressive distribution by institutional desks."\n            )\n        if global_data.get("bias") == "BEARISH":\n            reasons.append(\n                "Global bearish sentiment is acting as a significant drag, increasing the risk of further local market corrections."\n            )\n        if fii_aligned:\n            reasons.append(\n                "FII net selling is accelerating, which often leads to sustained downward pressure on heavyweights."\n            )\n\n    if not reasons:\n        reasons = [\n            "Technical indicators are currently neutral. The market is in a wait-and-watch mode near key pivot levels."\n        ]\n\n    return {\n        "summary": f"Based on multi-source intelligence, I am seeing a {'BULLISH' if is_long else 'BEARISH'} bias with {sig_data['confidence']} confidence.",\n        "reasons": reasons,\n        "prediction": f"Targeting {entry_exit['target1']} with a strict stop-loss at {entry_exit['stop_loss']}.",\n        "risk_score": round(10 - (sig_data["score"] + 10) / 2, 1)\n        if is_long\n        else round((sig_data["score"] + 10) / 2, 1),\n    }\n\n\ndef _build_response(\n    symbol,\n    interval,\n    price,\n    chg,\n    sig_data,\n    agent_analysis,\n    qpct,\n    qlbl,\n    conditions,\n    met,\n    market_overview,\n    atm_iv,\n    vix_data,\n    fii_data,\n    fii_aligned,\n    opts_data,\n    news_data,\n    levels,\n    quant_conf,\n    quant_data,\n    mtf_data,\n    sr_zone,\n    adv_dec,\n    global_data,\n    monday,\n    entry_exit,\n    chart,\n    ns,\n    nr,\n    sup_str,\n    res_str,\n    elapsed,\n):\n    return {\n        "symbol": symbol,\n        "interval": interval,\n        "timestamp": datetime.now().strftime("%d/%m/%Y %H:%M:%S IST"),\n        "price": price,\n        "change_pct": chg,\n        "signal": sig_data,\n        "agent_analysis": agent_analysis,\n        "quality": {\n            "pct": qpct,\n            "label": qlbl,\n            "conditions": conditions,\n            "met": met,\n            "total": len(conditions),\n        },\n        "market_overview": market_overview,\n        "iv_rank": {\n            "iv_rank": None,\n            "iv_percentile": None,\n            "current_iv": atm_iv,\n            "regime": "HIGH IV" if (atm_iv or 0) > 20 else "NORMAL",\n            "source": "options_chain",\n        },\n        "vix": vix_data,\n        "fii_dii": {**fii_data, "aligned": fii_aligned},\n        "options": opts_data,\n        "news": news_data,\n        "news_sentiment": news_data,\n        "levels": levels,\n        "quant": {\n            "confidence": quant_conf,\n            "signal": quant_data.get("signal"),\n            "score": quant_data.get("score"),\n            "returns": quant_data.get("returns", {}),\n        },\n        "quant_mtf": {\n            "confidence": quant_conf,\n            "confidence_pct": round((quant_conf or 0) * 100, 1),\n            "signal": quant_data.get("signal"),\n            "score": quant_data.get("score"),\n            "returns": quant_data.get("returns", {}),\n            "mtf": mtf_data,\n        },\n        "sr_zone": sr_zone,\n        "signal_strength": {\n            "pct": min(100, max(0, round((sig_data["score"] + 10) / 20 * 100))),\n            "current_score": sig_data["score"],\n            "target_score": 9,\n            "gap_to_trade": max(0, 9 - sig_data["score"]),\n            "ready": sig_data["score"] >= 9,\n        },\n        "candle_momentum": market_overview.get("candle_momentum", {}),\n        "multitf": mtf_data,\n        "global": global_data,\n        "advance_decline": adv_dec,\n        "monday": monday,\n        "calendar": get_economic_calendar(),\n        "entry_exit": entry_exit,\n        "chart": chart,\n        "alert": (\n            f"Price within 0.5% of support {sup_str}"\n            if ns\n            else f"Price within 0.5% of resistance {res_str}"\n            if nr\n            else None\n        ),\n        "_perf": {"elapsed_seconds": elapsed},\n    }\n\n\ndef build_signaldesk(symbol, interval="1d"):\n    """build_signaldesk function.\n\n    Args:\n        symbol (Any): Parameter symbol.\n        interval (Any): Parameter interval.\n        \n    Returns:\n        Any: The computed result.\n        \n    Raises:\n        Exception: If the operation fails.\n        \n    Examples:\n        >>> result = build_signaldesk()\n    """\n    cache_key = f"signal_desk_v2:{symbol}:{interval}"\n    hit = C.get(cache_key)\n    if hit is not None:\n        return hit\n\n    t_start = _time.time()\n    from options_analyzer import analyze_options\n    from quant_mtf_engine import run_quant_mtf_engine\n\n    yf_sym = SYM_MAP.get(symbol.upper(), symbol)\n    if not yf_sym.startswith("^") and "." not in yf_sym:\n        yf_sym = yf_sym + ".NS"\n    tf_map = {\n        "5m": "5m",\n        "10m": "10m",\n        "15m": "15m",\n        "30m": "30m",\n        "1h": "60m",\n        "1d": "1d",\n    }\n    per_map = {\n        "5m": "5d",\n        "10m": "5d",\n        "15m": "5d",\n        "30m": "1mo",\n        "1h": "1mo",\n        "1d": "3mo",\n    }\n    tf = tf_map.get(interval, "1d")\n    period = per_map.get(interval, "3mo")\n\n    try:\n        df = yf.download(\n            yf_sym,\n            period=period,\n            interval=tf,\n            progress=False,\n            auto_adjust=True,\n            timeout=10,\n        )\n    except Exception:\n        df = pd.DataFrame()\n\n    if df.empty:\n        try:\n            ticker = yf.Ticker(yf_sym)\n            df = ticker.history(period=period, interval=tf, timeout=10)\n        except Exception as e:\n            raise ValueError(f"No data for {symbol}: {e}")\n\n    if df.empty:\n        raise ValueError(f"No data for {symbol}")\n\n    if not df.index.is_unique:\n        df = df.loc[~df.index.duplicated(keep="last")]\n\n    if isinstance(df.columns, pd.MultiIndex):\n        for i in range(df.columns.nlevels):\n            if "Close" in df.columns.get_level_values(i):\n                df.columns = df.columns.get_level_values(i)\n                break\n\n    closes = df["Close"]\n    price = safe(closes.iloc[-1])\n\n    ctx = _compute_market_context(df, price)\n    ts, chg, levels, atr_v, candle, rsi_v, mn, sn = (\n        ctx["ts"],\n        ctx["chg"],\n        ctx["levels"],\n        ctx["atr_v"],\n        ctx["candle"],\n        ctx["rsi_v"],\n        ctx["mn"],\n        ctx["sn"],\n    )\n    vol_confirms, stoch_k, stoch_d, sup_str, res_str = (\n        ctx["vol_confirms"],\n        ctx["stoch_k"],\n        ctx["stoch_d"],\n        ctx["sup_str"],\n        ctx["res_str"],\n    )\n    chart, market_overview, candle_momentum = (\n        ctx["chart"],\n        ctx["market_overview"],\n        ctx["candle_momentum"],\n    )\n\n    ext = {}\n    from data_fetcher import _EXECUTOR\n\n    futures = {\n        "vix": _EXECUTOR.submit(get_india_vix),\n        "global": _EXECUTOR.submit(get_global_markets),\n        "fii": _EXECUTOR.submit(get_fii_dii),\n        "mtf": _EXECUTOR.submit(get_multi_tf, yf_sym),\n        "news": _EXECUTOR.submit(get_news_sentiment, f"{symbol} Indian stock market"),\n        "adv_dec": _EXECUTOR.submit(get_advance_decline_cached, symbol),\n        "options": _EXECUTOR.submit(\n            analyze_options, symbol if symbol in ["NIFTY", "BANKNIFTY"] else "NIFTY"\n        ),\n        "quant": _EXECUTOR.submit(run_quant_mtf_engine, yf_sym),\n    }\n    for key, fut in futures.items():\n        try:\n            ext[key] = fut.result(timeout=10)\n        except Exception as e:\n            print(f"[SignalDesk] {key} failed: {e}")\n            ext[key] = _fallback(key)\n\n    (\n        vix_data,\n        global_data,\n        fii_data,\n        mtf_data,\n        news_data,\n        adv_dec,\n        opts_data,\n        quant_data,\n    ) = (\n        ext["vix"],\n        ext["global"],\n        ext["fii"],\n        ext["mtf"],\n        ext["news"],\n        ext["adv_dec"],\n        ext["options"],\n        ext.get("quant", {}),\n    )\n    quant_conf = quant_data.get("confidence", 0) or 0\n\n    # Execute Strategy Pattern\n    strategy_data = {\n        "opts_data": opts_data, "news_data": news_data, "ts": ts,\n        "mtf_data": mtf_data, "vix_data": vix_data, "global_data": global_data,\n        "fii_data": fii_data, "quant_conf": quant_conf, "quant_data": quant_data,\n        "price": price, "levels": levels, "atr_v": atr_v, "df": df\n    }\n    \n    strategy_results = {}\n    for contributor in _CONTRIBUTORS:\n        strategy_results.update(contributor.compute(strategy_data, strategy_results))\n        \n    opts_sentiment = strategy_results.get("options_sentiment", _compute_options_sentiment(opts_data))\n    oi_score, atm_iv = opts_sentiment["oi_score"], opts_sentiment["atm_iv"]\n    news_score = strategy_results.get("breadth_metrics", _compute_breadth_metrics(news_data))\n    \n    regime = strategy_results.get("regime")\n    if regime:\n        sig_data, is_long, fii_aligned = regime["sig_data"], regime["is_long"], regime["fii_aligned"]\n    else:\n        sig_data, is_long, fii_aligned = _compute_regime_signal(\n            ts, mtf_data, vix_data, global_data, fii_data, oi_score, news_score, quant_conf, quant_data\n        )\n\n    conditions = [\n        {\n            "label": "MACD confirms",\n            "met": (mn or 0) > (sn or 0) if is_long else (mn or 0) < (sn or 0),\n            "weight": 15,\n        },\n        {\n            "label": "MTF aligned",\n            "met": "BULL" in mtf_data.get("alignment", "")\n            if is_long\n            else "BEAR" in mtf_data.get("alignment", ""),\n            "weight": 15,\n        },\n        {"label": "OI not blocking", "met": abs(oi_score or 0) < 7, "weight": 15},\n        {"label": "Volume confirms", "met": vol_confirms, "weight": 15},\n        {"label": "FII aligned", "met": fii_aligned, "weight": 10},\n        {\n            "label": "RSI aligned",\n            "met": False\n            if rsi_v is None\n            else ((40 <= rsi_v <= 70) if is_long else (30 <= rsi_v <= 60)),\n            "weight": 5,\n        },\n        {"label": "Quant MTF confirms", "met": (quant_conf or 0) > 0.6, "weight": 5},\n        {\n            "label": "News supports",\n            "met": news_data.get("supports")\n            if is_long\n            else not news_data.get("supports"),\n            "weight": 5,\n        },\n        {\n            "label": "VIX acceptable",\n            "met": (vix_data.get("vix") or 99) < 20,\n            "weight": 5,\n        },\n        {\n            "label": "Global supports",\n            "met": global_data.get("supports")\n            if is_long\n            else not global_data.get("supports"),\n            "weight": 5,\n        },\n        {\n            "label": "StochRSI confirms",\n            "met": (stoch_k or 0) > (stoch_d or 0),\n            "weight": 5,\n        },\n        {\n            "label": "Candle confirms",\n            "met": ("BULL" in candle or candle == "HAMMER")\n            if is_long\n            else ("BEAR" in candle or candle == "SHOOTING_STAR"),\n            "weight": 5,\n        },\n    ]\n\n    total_weight = sum(c["weight"] for c in conditions)\n    earned_weight = sum(c["weight"] for c in conditions if c["met"])\n    qpct = round((earned_weight / total_weight) * 100, 1) if total_weight > 0 else 0\n    qlbl = (\n        "Strong Signal"\n        if qpct >= 90\n        else "Good Trade"\n        if qpct >= 75\n        else "Risky"\n        if qpct >= 60\n        else "Avoid"\n    )\n    met = sum(1 for c in conditions if c["met"])\n\n    tech = strategy_results.get("technical")\n    if tech:\n        entry_exit, sr_zone, ns, nr = tech["entry_exit"], tech["sr_zone"], tech["ns"], tech["nr"]\n    else:\n        entry_exit, sr_zone, ns, nr = _compute_trade_levels(price, levels, atr_v, sig_data.get("signal"))\n        \n    monday = strategy_results.get("volatility", _compute_risk_metrics(ts, vix_data, levels, price, atr_v))\n\n    agent_analysis = _compute_summary(\n        is_long,\n        ns,\n        nr,\n        sup_str,\n        res_str,\n        vix_data,\n        rsi_v,\n        mn,\n        sn,\n        vol_confirms,\n        global_data,\n        fii_aligned,\n        sig_data,\n        entry_exit,\n    )\n\n    elapsed = round(_time.time() - t_start, 2)\n    market_overview["candle_momentum"] = candle_momentum\n\n    result = _build_response(\n        symbol,\n        interval,\n        price,\n        chg,\n        sig_data,\n        agent_analysis,\n        qpct,\n        qlbl,\n        conditions,\n        met,\n        market_overview,\n        atm_iv,\n        vix_data,\n        fii_data,\n        fii_aligned,\n        opts_data,\n        news_data,\n        levels,\n        quant_conf,\n        quant_data,\n        mtf_data,\n        sr_zone,\n        adv_dec,\n        global_data,\n        monday,\n        entry_exit,\n        chart,\n        ns,\n        nr,\n        sup_str,\n        res_str,\n        elapsed,\n    )\n\n    C.put(cache_key, result, C.TTL_SIGNALDESK)\n    return result\n\n\ndef _fallback(key):\n    """Safe fallback values when a concurrent data fetch fails."""\n    defaults = {\n        "vix": {\n            "vix": None,\n            "change_pct": None,\n            "regime": "UNKNOWN",\n            "premium_multiplier": 1.0,\n            "strategy_bias": "NEUTRAL",\n            "history": [],\n        },\n        "global": {"markets": {}, "bullish_count": 0, "total": 0, "bias": "MIXED"},\n        "fii": {\n            "fii_net": 0,\n            "dii_net": 0,\n            "combined": 0,\n            "fii_bias": "NEUTRAL",\n            "dii_bias": "NEUTRAL",\n            "streak": 0,\n            "streak_note": "",\n            "note": "Data unavailable",\n            "is_weekend": False,\n            "history": [],\n        },\n        "mtf": {"timeframes": {}, "alignment": "MIXED"},\n        "news": {\n            "score": 0,\n            "label": "NEUTRAL",\n            "articles": [],\n            "total_articles": 0,\n            "avg_polarity": 0,\n            "note": "Unavailable",\n        },\n        "adv_dec": {\n            "advances": 0,\n            "declines": 0,\n            "unchanged": 0,\n            "total": 0,\n            "mood": "NEUTRAL",\n            "advance_pct": 0,\n            "note": "Unavailable",\n        },\n        "options": {\n            "symbol": "NIFTY",\n            "spot": None,\n            "error": "unavailable",\n            "pcr": {"pcr": 1.0, "signal": "neutral"},\n            "max_pain": None,\n            "oi_score": 0,\n            "atm_iv": None,\n            "top_ce_oi": [],\n            "top_pe_oi": [],\n        },\n        "quant": {"confidence": 0, "signal": "NEUTRAL", "score": 0, "returns": {}},\n    }\n    return defaults.get(key, {})
+﻿"""
+signaldesk_engine.py
+Main orchestrator. Imports ONLY from: base_indicators, data_fetchers,
+options_analyzer, constants, cache. No circular deps.
+
+Performance: Uses ThreadPoolExecutor to run 7 external data calls
+in parallel (~3s instead of ~15s sequential).
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import threading
+import time as _time
+
+def _get_contributors():
+    from signal_engine.contributors import (
+        OptionsContributor, BreadthContributor, VolatilityContributor,
+        MacroContributor, InstitutionalContributor, RegimeContributor, TechnicalContributor
+    )
+    
+    return [
+        OptionsContributor(),
+        BreadthContributor(),
+        VolatilityContributor(),
+        MacroContributor(),
+        InstitutionalContributor(),
+        RegimeContributor(),
+        TechnicalContributor(),
+    ]
+
+from datetime import datetime
+
+import numpy as np
+import pandas as pd
+
+import cache as C
+import yfinance as yf
+from base_indicators import (
+    build_chart_records,
+    calc_adx,
+    calc_atr,
+    calc_bb,
+    calc_ema,
+    calc_entry_exit,
+    calc_macd,
+    calc_rsi,
+    calc_sr_levels,
+    calc_stoch_rsi,
+    calc_tech_score_adx,
+    calc_vol_ratio,
+    candle_pattern,
+    candle_pattern_series,
+    safe,
+)
+from constants import SYM_MAP
+from data_fetchers import (
+    get_fii_dii,
+    get_global_markets,
+    get_india_vix,
+    get_multi_tf,
+    get_news_sentiment,
+)
+
+_adv_dec_cache = {"data": None, "ts": 0}
+_adv_dec_lock = threading.Lock()
+_CACHE_TTL = 900  # 15 min
+
+
+def get_advance_decline_cached(symbol):
+    """FIX #8 â€” cached so it doesn't slow every request."""
+    now = _time.time()
+    with _adv_dec_lock:
+        if _adv_dec_cache["data"] and (now - _adv_dec_cache["ts"]) < _CACHE_TTL:
+            return _adv_dec_cache["data"]
+
+    from constants import NIFTY_50
+
+    advances = declines = unchanged = 0
+    # Batch download instead of 20 individual Ticker calls
+    try:
+        syms_str = " ".join(NIFTY_50[:20])
+        df = yf.download(
+            syms_str,
+            period="5d",
+            interval="1d",
+            progress=False,
+            auto_adjust=True,
+            group_by="ticker",
+            timeout=15,
+        )
+        if not df.empty:
+            df = df.loc[~df.index.duplicated(keep="last")]
+
+        for sym in NIFTY_50[:20]:
+            try:
+                sub = pd.DataFrame()
+                if isinstance(df.columns, pd.MultiIndex):
+                    if sym in df.columns.get_level_values(0):
+                        sub = df[sym].dropna(subset=["Close"])
+                elif sym in df.columns:
+                    sub = df[[sym]].dropna()
+
+                if len(sub) >= 2:
+                    # Flatten columns if MultiIndex
+                    if isinstance(sub.columns, pd.MultiIndex):
+                        for i in range(sub.columns.nlevels):
+                            if "Close" in sub.columns.get_level_values(i):
+                                sub.columns = sub.columns.get_level_values(i)
+                                break
+
+                    last = float(sub["Close"].iloc[-1])
+                    prev = float(sub["Close"].iloc[-2])
+                    chg = (last - prev) / prev * 100
+                    if chg > 0.1:
+                        advances += 1
+                    elif chg < -0.1:
+                        declines += 1
+                    else:
+                        unchanged += 1
+                else:
+                    unchanged += 1
+            except (TypeError, KeyError, IndexError, ValueError, AttributeError):
+                unchanged += 1
+    except Exception:
+        # Fallback: return neutral
+        advances = 10
+        declines = 10
+        unchanged = 0
+
+    total = max(1, advances + declines + unchanged)
+    result = {
+        "advances": advances,
+        "declines": declines,
+        "unchanged": unchanged,
+        "total": total,
+        "mood": (
+            "BULLISH"
+            if advances > declines * 1.5
+            else "BEARISH"
+            if declines > advances * 1.5
+            else "NEUTRAL"
+        ),
+        "advance_pct": round(advances / total * 100, 1),
+        "note": "Sample of 20 Nifty stocks",
+    }
+    with _adv_dec_lock:
+        _adv_dec_cache["data"] = result
+        _adv_dec_cache["ts"] = _time.time()
+    return result
+
+
+def map_confidence(score):
+    """
+    Converts a raw signal score (-10 to +10) into a labeled confidence object.
+    Used for UI badges and color-coding.
+    """
+    abs_score = abs(score)
+    if abs_score >= 7:
+        label = "HIGH"
+    elif abs_score >= 4:
+        label = "MEDIUM"
+    else:
+        label = "LOW"
+    return {"label": label, "score": score}
+
+
+def score_signal(tech, mtf, vix, global_bias, fii=0, oi=0, news=0, quant_conf=0):
+    """FIX #34 â€” quant confidence now feeds into signal score."""
+    s = {
+        "TECH": max(-6, min(6, tech)),
+        "OI": max(-4, min(4, oi)),
+        "NEWS": max(-2, min(2, news)),
+        "MTF": -2 if "BEAR" in (mtf or "") else 2 if "BULL" in (mtf or "") else 0,
+        "GLOBAL": 2
+        if global_bias == "BULLISH"
+        else -2
+        if global_bias == "BEARISH"
+        else 0,
+        "VIX": -2 if (vix or 16) > 20 else -1 if (vix or 16) > 16 else 1,
+        "FII": 2 if fii > 500 else -2 if fii < -500 else 0,
+        "QUANT": (
+            2
+            if quant_conf >= 0.75
+            else 1
+            if quant_conf >= 0.4
+            # FIX #34
+            else -1
+            if quant_conf <= -0.4
+            else -2
+            if quant_conf <= -0.75
+            else 0
+        ),
+    }
+    total = sum(s.values())
+    conf_obj = map_confidence(total)
+
+    if total >= 7:
+        sig, urg = "BUY_CALL", "NOW"
+    elif total >= 4:
+        sig, urg = "BUY_CALL", "WAIT_CONFIRM"
+    elif total <= -7:
+        sig, urg = "BUY_PUT", "NOW"
+    elif total <= -4:
+        sig, urg = "BUY_PUT", "WAIT_CONFIRM"
+    else:
+        sig, urg = "NO_TRADE", "WAIT"
+
+    return {
+        "signal": sig,
+        "urgency": urg,
+        "confidence": conf_obj,
+        "score": total,
+        "breakdown": s,
+    }
+
+
+def get_economic_calendar():
+    """get_economic_calendar function.
+
+    Args:
+        None
+        
+    Returns:
+        Any: The computed result.
+        
+    Raises:
+        Exception: If the operation fails.
+        
+    Examples:
+        >>> result = get_economic_calendar()
+    """
+    today = datetime.now()
+    is_exp = today.weekday() <= 3
+    days_thu = max(0, 3 - today.weekday())
+    events = [
+        {"date": "Every Thursday", "event": "NSE weekly F&O expiry", "impact": "HIGH"},
+        {
+            "date": "Last Thursday/month",
+            "event": "NSE monthly expiry",
+            "impact": "HIGH",
+        },
+        {"date": "Quarterly", "event": "RBI monetary policy", "impact": "HIGH"},
+        {"date": "Quarterly", "event": "Corporate earnings", "impact": "MEDIUM"},
+        {"date": "Annual Feb 1", "event": "Union Budget", "impact": "EXTREME"},
+    ]
+    upcoming = []
+    if days_thu <= 3:
+        upcoming.append(
+            {"event": "Weekly F&O expiry", "days_away": days_thu, "impact": "HIGH"}
+        )
+    return {
+        "events": events,
+        "upcoming": upcoming,
+        "note": "Expiry week â€” elevated volatility" if is_exp else "",
+    }
+
+
+def _compute_market_context(df, price):
+    closes = df["Close"]
+    rsi_v = safe(calc_rsi(closes).iloc[-1])
+    macd_l, macd_s, macd_h = calc_macd(closes)
+    bb_u, bb_m, bb_l = calc_bb(closes)
+    stoch_k = safe(calc_stoch_rsi(closes).iloc[-1])
+    ema9 = safe(calc_ema(closes, 9).iloc[-1])
+    ema20 = safe(calc_ema(closes, 20).iloc[-1])
+    ema50 = safe(calc_ema(closes, 50).iloc[-1])
+    atr_v = safe(calc_atr(df).iloc[-1])
+    adx_s, pos_di, neg_di = calc_adx(df)
+    adx_v = safe(adx_s.iloc[-1])
+    candle = candle_pattern(df)
+    prev = safe(closes.iloc[-2])
+    chg = round((price - prev) / prev * 100, 2) if (price and prev) else 0
+    vr = calc_vol_ratio(df)
+    vol_ma20 = float(df["Volume"].rolling(20).mean().iloc[-1]) if not df.empty else 0
+    vol_current = float(df["Volume"].iloc[-1]) if not df.empty else 0
+    vol_confirms = bool(vol_current > vol_ma20)
+    levels = calc_sr_levels(df)
+
+    ts = 0
+    if rsi_v:
+        ts += (
+            3
+            if rsi_v < 30
+            else 2
+            if rsi_v < 45
+            else -1
+            if rsi_v > 65
+            else -3
+            if rsi_v > 75
+            else 0
+        )
+    mn = safe(macd_l.iloc[-1])
+    mp = safe(macd_l.iloc[-2])
+    sn = safe(macd_s.iloc[-1])
+    sp = safe(macd_s.iloc[-2])
+    if mn and sn:
+        if (mp or 0) < (sp or 0) and mn > sn:
+            ts += 3
+        elif (mp or 0) > (sp or 0) and mn < sn:
+            ts -= 3
+        elif mn > sn:
+            ts += 1
+        else:
+            ts -= 1
+    if price and ema20:
+        ts += 1 if price > ema20 else -1
+    if vr and vr > 1.5:
+        ts += 1 if chg > 0 else -1
+    ts = calc_tech_score_adx(ts, adx_v)
+
+    stoch_d = safe(
+        calc_ema(
+            pd.Series(
+                df["Stoch_K"] if "Stoch_K" in df.columns else calc_stoch_rsi(closes)
+            ),
+            3,
+        ).iloc[-1]
+    )
+
+    c5_p = safe(closes.iloc[-6]) if len(closes) > 6 else None
+    c15_p = safe(closes.iloc[-16]) if len(closes) > 16 else None
+    c30_p = safe(closes.iloc[-31]) if len(closes) > 31 else None
+    c5 = round((price - c5_p) / c5_p * 100, 3) if (price and c5_p) else 0
+    c15 = round((price - c15_p) / c15_p * 100, 3) if (price and c15_p) else 0
+    c30 = round((price - c30_p) / c30_p * 100, 3) if (price and c30_p) else 0
+
+    candle_momentum = {
+        "score": 1 if chg > 0 else -1 if chg < 0 else 0,
+        "bias": "BULLISH" if chg > 0 else "BEARISH" if chg < 0 else "NEUTRAL",
+        "c5": c5,
+        "c15": c15,
+        "c30": c30,
+        "movement": "UP"
+        if (c5 or 0) > 0.3
+        else "DOWN"
+        if (c5 or 0) < -0.3
+        else "SIDEWAYS",
+    }
+
+    df["RSI"] = calc_rsi(closes)
+    df["MACD"] = macd_l
+    df["MACD_Signal"] = macd_s
+    df["MACD_Hist"] = macd_h
+    df["BB_Upper"] = bb_u
+    df["BB_Mid"] = bb_m
+    df["BB_Lower"] = bb_l
+    df["EMA_9"] = calc_ema(closes, 9)
+    df["EMA_20"] = calc_ema(closes, 20)
+    df["EMA_50"] = calc_ema(closes, 50)
+    df["Stoch_K"] = calc_stoch_rsi(closes)
+    df["ADX"] = adx_s
+    df["+DI"] = pos_di
+    df["-DI"] = neg_di
+    df["Pattern"] = candle_pattern_series(df)
+
+    CHART_COLS = [
+        "Open",
+        "High",
+        "Low",
+        "Close",
+        "Volume",
+        "RSI",
+        "MACD",
+        "MACD_Signal",
+        "MACD_Hist",
+        "BB_Upper",
+        "BB_Mid",
+        "BB_Lower",
+        "EMA_9",
+        "EMA_20",
+        "EMA_50",
+        "Stoch_K",
+        "ADX",
+        "+DI",
+        "-DI",
+        "Pattern",
+    ]
+    chart = build_chart_records(df, CHART_COLS, n=120)
+
+    sup_str = f"â‚¹{levels['support'][0]['level']:,.0f}" if levels["support"] else "â€”"
+    res_str = (
+        f"â‚¹{levels['resistance'][0]['level']:,.0f}" if levels["resistance"] else "â€”"
+    )
+
+    market_overview = {
+        "price": price,
+        "trend": "DOWNTREND" if ts < 0 else "UPTREND" if ts > 0 else "SIDEWAYS",
+        "candle": candle,
+        "volume": {
+            "current": int(vol_current) if not np.isnan(vol_current) else 0,
+            "avg_20": int(vol_ma20) if not np.isnan(vol_ma20) else 0,
+            "ratio": vr,
+            "confirms": vol_confirms,
+            "note": "High Volume" if vol_confirms and (vr or 0) > 1.5 else "Normal",
+        },
+        "ema": {"9": ema9, "20": ema20, "50": ema50},
+        "rsi": rsi_v,
+        "stoch_rsi": stoch_k,
+        "macd_histogram": safe(macd_h.iloc[-1]),
+        "macd_line": safe(macd_l.iloc[-1]),
+        "signal_line": safe(macd_s.iloc[-1]),
+        "macd": safe(macd_l.iloc[-1]),
+        "macd_signal": safe(macd_s.iloc[-1]),
+        "bb_upper": safe(bb_u.iloc[-1]),
+        "bb_mid": safe(bb_m.iloc[-1]),
+        "bb_lower": safe(bb_l.iloc[-1]),
+        "stoch_k": stoch_k,
+        "stoch_d": stoch_d,
+        "atr": atr_v,
+        "vol_ratio": vr,
+        "volatility_pct": round(abs(chg), 2),
+        "adx": adx_v,
+        "pos_di": safe(pos_di.iloc[-1]),
+        "neg_di": safe(neg_di.iloc[-1]),
+        "support": sup_str,
+        "resistance": res_str,
+    }
+
+    return {
+        "ts": ts,
+        "chg": chg,
+        "levels": levels,
+        "atr_v": atr_v,
+        "candle": candle,
+        "rsi_v": rsi_v,
+        "mn": mn,
+        "sn": sn,
+        "vol_confirms": vol_confirms,
+        "stoch_k": stoch_k,
+        "stoch_d": stoch_d,
+        "sup_str": sup_str,
+        "res_str": res_str,
+        "chart": chart,
+        "market_overview": market_overview,
+        "candle_momentum": candle_momentum,
+    }
+
+
+def _compute_options_sentiment(opts_data):
+    return {"oi_score": opts_data.get("oi_score", 0), "atm_iv": opts_data.get("atm_iv")}
+
+
+def _compute_breadth_metrics(news_data):
+    return news_data.get("score", 0)
+
+
+def _compute_regime_signal(
+    ts,
+    mtf_data,
+    vix_data,
+    global_data,
+    fii_data,
+    oi_score,
+    news_score,
+    quant_conf,
+    quant_data,
+):
+    fii_net = fii_data.get("fii_net", 0)
+    sig_data = score_signal(
+        ts,
+        mtf_data.get("alignment"),
+        vix_data.get("vix"),
+        global_data.get("bias"),
+        fii_net,
+        oi_score,
+        news_score,
+        quant_conf,
+    )
+    is_long_initial = ts >= 0
+    fii_aligned = bool(
+        (is_long_initial and (fii_net or 0) > 0)
+        or (not is_long_initial and (fii_net or 0) < 0)
+    )
+    final_score = sig_data["score"]
+    if fii_aligned:
+        final_score += 1 if is_long_initial else -1
+
+    conf_obj = map_confidence(final_score)
+    if final_score >= 7:
+        signal, urgency = "BUY_CALL", "NOW"
+    elif final_score >= 4:
+        signal, urgency = "BUY_CALL", "WAIT_CONFIRM"
+    elif final_score <= -7:
+        signal, urgency = "BUY_PUT", "NOW"
+    elif final_score <= -4:
+        signal, urgency = "BUY_PUT", "WAIT_CONFIRM"
+    else:
+        signal, urgency = "NO_TRADE", "WAIT"
+
+    sig_data.update(
+        {
+            "signal": signal,
+            "urgency": urgency,
+            "confidence": conf_obj,
+            "score": final_score,
+        }
+    )
+    is_long = final_score >= 0
+    mtf_data["aligned"] = (
+        "BULL" in mtf_data.get("alignment", "")
+        if is_long
+        else "BEAR" in mtf_data.get("alignment", "")
+    )
+    return sig_data, is_long, fii_aligned
+
+
+def _compute_trade_levels(price, levels, atr_v, signal):
+    ds = (
+        round(abs(price - levels["support"][0]["level"]) / price * 100, 2)
+        if levels["support"]
+        else None
+    )
+    dr = (
+        round(abs(levels["resistance"][0]["level"] - price) / price * 100, 2)
+        if levels["resistance"]
+        else None
+    )
+    ns = ds is not None and ds < 0.5
+    nr = dr is not None and dr < 0.5
+    zone = "NEAR SUPPORT" if ns else "NEAR RESISTANCE" if nr else "MID RANGE"
+
+    entry_exit = calc_entry_exit(price, atr_v, signal)
+
+    sr_zone = {
+        "support_str": f"â‚¹{levels['support'][0]['level']:,.0f}"
+        if levels["support"]
+        else "â€”",
+        "resistance_str": f"â‚¹{levels['resistance'][0]['level']:,.0f}"
+        if levels["resistance"]
+        else "â€”",
+        "dist_to_support": ds,
+        "dist_to_resistance": dr,
+        "zone": zone,
+        "near_support": ns,
+        "near_resistance": nr,
+    }
+    return entry_exit, sr_zone, ns, nr
+
+
+def _compute_risk_metrics(ts, vix_data, levels, price, atr_v):
+    monday_today = datetime.now().weekday()
+    days_thu = (3 - monday_today) % 7
+    rules = [
+        "Never trade in first 30 min (9:15â€“9:45 IST)",
+        f"Trend: {'DOWNTREND' if ts < 0 else 'UPTREND'} â€” confirm direction after 9:45",
+        f"PUT only if price breaks BELOW â‚¹{round((levels['support'][0]['level'] if levels['support'] else price - 50), 0)}",
+        f"CALL only if price breaks ABOVE â‚¹{round((levels['resistance'][0]['level'] if levels['resistance'] else price + 50), 0)}",
+    ]
+    if (vix_data.get("vix") or 0) > 20:
+        rules.append("VIX elevated â€” reduce size or use spreads")
+
+    monday = {
+        "trend": "DOWNTREND" if ts < 0 else "UPTREND",
+        "put_trigger": round(
+            (
+                levels["support"][0]["level"]
+                - (atr_v if atr_v is not None else 0.0) * 0.5
+            )
+            if levels["support"]
+            else price - 50,
+            0,
+        ),
+        "call_trigger": round(
+            (
+                levels["resistance"][0]["level"]
+                + (atr_v if atr_v is not None else 0.0) * 0.5
+            )
+            if levels["resistance"]
+            else price + 50,
+            0,
+        ),
+        "support": round(levels["support"][0]["level"], 0)
+        if levels["support"]
+        else None,
+        "resistance": round(levels["resistance"][0]["level"], 0)
+        if levels["resistance"]
+        else None,
+        "rules": [r for r in rules if r],
+    }
+    return monday
+
+
+def _compute_summary(
+    is_long,
+    ns,
+    nr,
+    sup_str,
+    res_str,
+    vix_data,
+    rsi_v,
+    mn,
+    sn,
+    vol_confirms,
+    global_data,
+    fii_aligned,
+    sig_data,
+    entry_exit,
+):
+    reasons = []
+    if ns:
+        reasons.append(
+            f"Price is currently testing significant support at {sup_str}. Historical data suggests a high probability of a bounce from this zone."
+        )
+    elif nr:
+        reasons.append(
+            f"Price is encountering heavy resistance near {res_str}. A failure to break above could lead to a short-term pullback."
+        )
+
+    vix_v = vix_data.get("vix")
+    if vix_v and vix_v > 19:
+        reasons.append(
+            f"Elevated India VIX ({vix_v}) signals high market anxiety. Expect erratic price action and prioritize capital protection."
+        )
+    elif vix_v and vix_v < 13:
+        reasons.append(
+            "Low VIX environment suggests market complacency; ideal for steady trend-following strategies."
+        )
+
+    if is_long:
+        if rsi_v and rsi_v < 40:
+            reasons.append(
+                "RSI is in the accumulation zone, indicating a potential 'buy-the-dip' opportunity as the asset is oversold."
+            )
+        elif rsi_v and rsi_v > 60:
+            reasons.append(
+                "Strong bullish momentum is confirmed by RSI holding above 60, suggesting the trend has more room to run."
+            )
+        if (mn or 0) > (sn or 0):
+            reasons.append(
+                "A bullish MACD crossover has been detected, signaling an acceleration in upward price momentum."
+            )
+        if vol_confirms:
+            reasons.append(
+                "Rising volume validates the current price move, suggesting strong participation from larger market players."
+            )
+        if global_data.get("bias") == "BULLISH":
+            reasons.append(
+                "Positive global market sentiment (S&P 500/Nasdaq) is providing a favorable tailwind for Indian indices."
+            )
+        if fii_aligned:
+            reasons.append(
+                "FII net flows are positive and aligned with the current price direction, providing institutional validation."
+            )
+    else:
+        if rsi_v and rsi_v > 60:
+            reasons.append(
+                "RSI is showing overbought conditions, suggesting a high probability of mean reversion to the downside."
+            )
+        elif rsi_v and rsi_v < 40:
+            reasons.append(
+                "Bearish momentum is intensifying as RSI stays below 40, indicating sellers are firmly in control."
+            )
+        if (mn or 0) < (sn or 0):
+            reasons.append(
+                "A bearish MACD crossover suggests continued downside pressure in the near term."
+            )
+        if vol_confirms:
+            reasons.append(
+                "Increased selling volume on price drops indicates aggressive distribution by institutional desks."
+            )
+        if global_data.get("bias") == "BEARISH":
+            reasons.append(
+                "Global bearish sentiment is acting as a significant drag, increasing the risk of further local market corrections."
+            )
+        if fii_aligned:
+            reasons.append(
+                "FII net selling is accelerating, which often leads to sustained downward pressure on heavyweights."
+            )
+
+    if not reasons:
+        reasons = [
+            "Technical indicators are currently neutral. The market is in a wait-and-watch mode near key pivot levels."
+        ]
+
+    return {
+        "summary": f"Based on multi-source intelligence, I am seeing a {'BULLISH' if is_long else 'BEARISH'} bias with {sig_data['confidence']} confidence.",
+        "reasons": reasons,
+        "prediction": f"Targeting {entry_exit['target1']} with a strict stop-loss at {entry_exit['stop_loss']}.",
+        "risk_score": round(10 - (sig_data["score"] + 10) / 2, 1)
+        if is_long
+        else round((sig_data["score"] + 10) / 2, 1),
+    }
+
+
+def _build_response(
+    symbol,
+    interval,
+    price,
+    chg,
+    sig_data,
+    agent_analysis,
+    qpct,
+    qlbl,
+    conditions,
+    met,
+    market_overview,
+    atm_iv,
+    vix_data,
+    fii_data,
+    fii_aligned,
+    opts_data,
+    news_data,
+    levels,
+    quant_conf,
+    quant_data,
+    mtf_data,
+    sr_zone,
+    adv_dec,
+    global_data,
+    monday,
+    entry_exit,
+    chart,
+    ns,
+    nr,
+    sup_str,
+    res_str,
+    elapsed,
+):
+    return {
+        "symbol": symbol,
+        "interval": interval,
+        "timestamp": datetime.now().strftime("%d/%m/%Y %H:%M:%S IST"),
+        "price": price,
+        "change_pct": chg,
+        "signal": sig_data,
+        "agent_analysis": agent_analysis,
+        "quality": {
+            "pct": qpct,
+            "label": qlbl,
+            "conditions": conditions,
+            "met": met,
+            "total": len(conditions),
+        },
+        "market_overview": market_overview,
+        "iv_rank": {
+            "iv_rank": None,
+            "iv_percentile": None,
+            "current_iv": atm_iv,
+            "regime": "HIGH IV" if (atm_iv or 0) > 20 else "NORMAL",
+            "source": "options_chain",
+        },
+        "vix": vix_data,
+        "fii_dii": {**fii_data, "aligned": fii_aligned},
+        "options": opts_data,
+        "news": news_data,
+        "news_sentiment": news_data,
+        "levels": levels,
+        "quant": {
+            "confidence": quant_conf,
+            "signal": quant_data.get("signal"),
+            "score": quant_data.get("score"),
+            "returns": quant_data.get("returns", {}),
+        },
+        "quant_mtf": {
+            "confidence": quant_conf,
+            "confidence_pct": round((quant_conf or 0) * 100, 1),
+            "signal": quant_data.get("signal"),
+            "score": quant_data.get("score"),
+            "returns": quant_data.get("returns", {}),
+            "mtf": mtf_data,
+        },
+        "sr_zone": sr_zone,
+        "signal_strength": {
+            "pct": min(100, max(0, round((sig_data["score"] + 10) / 20 * 100))),
+            "current_score": sig_data["score"],
+            "target_score": 9,
+            "gap_to_trade": max(0, 9 - sig_data["score"]),
+            "ready": sig_data["score"] >= 9,
+        },
+        "candle_momentum": market_overview.get("candle_momentum", {}),
+        "multitf": mtf_data,
+        "global": global_data,
+        "advance_decline": adv_dec,
+        "monday": monday,
+        "calendar": get_economic_calendar(),
+        "entry_exit": entry_exit,
+        "chart": chart,
+        "alert": (
+            f"Price within 0.5% of support {sup_str}"
+            if ns
+            else f"Price within 0.5% of resistance {res_str}"
+            if nr
+            else None
+        ),
+        "_perf": {"elapsed_seconds": elapsed},
+    }
+
+
+def build_signaldesk(symbol, interval="1d"):
+    """build_signaldesk function.
+
+    Args:
+        symbol (Any): Parameter symbol.
+        interval (Any): Parameter interval.
+        
+    Returns:
+        Any: The computed result.
+        
+    Raises:
+        Exception: If the operation fails.
+        
+    Examples:
+        >>> result = build_signaldesk()
+    """
+    cache_key = f"signal_desk_v2:{symbol}:{interval}"
+    hit = C.get(cache_key)
+    if hit is not None:
+        return hit
+
+    t_start = _time.time()
+    from options_analyzer import analyze_options
+    from quant_mtf_engine import run_quant_mtf_engine
+
+    yf_sym = SYM_MAP.get(symbol.upper(), symbol)
+    if not yf_sym.startswith("^") and "." not in yf_sym:
+        yf_sym = yf_sym + ".NS"
+    tf_map = {
+        "5m": "5m",
+        "10m": "10m",
+        "15m": "15m",
+        "30m": "30m",
+        "1h": "60m",
+        "1d": "1d",
+    }
+    per_map = {
+        "5m": "5d",
+        "10m": "5d",
+        "15m": "5d",
+        "30m": "1mo",
+        "1h": "1mo",
+        "1d": "3mo",
+    }
+    tf = tf_map.get(interval, "1d")
+    period = per_map.get(interval, "3mo")
+
+    try:
+        df = yf.download(
+            yf_sym,
+            period=period,
+            interval=tf,
+            progress=False,
+            auto_adjust=True,
+            timeout=10,
+        )
+    except Exception:
+        df = pd.DataFrame()
+
+    if df.empty:
+        try:
+            ticker = yf.Ticker(yf_sym)
+            df = ticker.history(period=period, interval=tf, timeout=10)
+        except Exception as e:
+            raise ValueError(f"No data for {symbol}: {e}")
+
+    if df.empty:
+        raise ValueError(f"No data for {symbol}")
+
+    if not df.index.is_unique:
+        df = df.loc[~df.index.duplicated(keep="last")]
+
+    if isinstance(df.columns, pd.MultiIndex):
+        for i in range(df.columns.nlevels):
+            if "Close" in df.columns.get_level_values(i):
+                df.columns = df.columns.get_level_values(i)
+                break
+
+    closes = df["Close"]
+    price = safe(closes.iloc[-1])
+
+    ctx = _compute_market_context(df, price)
+    ts, chg, levels, atr_v, candle, rsi_v, mn, sn = (
+        ctx["ts"],
+        ctx["chg"],
+        ctx["levels"],
+        ctx["atr_v"],
+        ctx["candle"],
+        ctx["rsi_v"],
+        ctx["mn"],
+        ctx["sn"],
+    )
+    vol_confirms, stoch_k, stoch_d, sup_str, res_str = (
+        ctx["vol_confirms"],
+        ctx["stoch_k"],
+        ctx["stoch_d"],
+        ctx["sup_str"],
+        ctx["res_str"],
+    )
+    chart, market_overview, candle_momentum = (
+        ctx["chart"],
+        ctx["market_overview"],
+        ctx["candle_momentum"],
+    )
+
+    ext = {}
+    from data_fetcher import _EXECUTOR
+
+    futures = {
+        "vix": _EXECUTOR.submit(get_india_vix),
+        "global": _EXECUTOR.submit(get_global_markets),
+        "fii": _EXECUTOR.submit(get_fii_dii),
+        "mtf": _EXECUTOR.submit(get_multi_tf, yf_sym),
+        "news": _EXECUTOR.submit(get_news_sentiment, f"{symbol} Indian stock market"),
+        "adv_dec": _EXECUTOR.submit(get_advance_decline_cached, symbol),
+        "options": _EXECUTOR.submit(
+            analyze_options, symbol if symbol in ["NIFTY", "BANKNIFTY"] else "NIFTY"
+        ),
+        "quant": _EXECUTOR.submit(run_quant_mtf_engine, yf_sym),
+    }
+    for key, fut in futures.items():
+        try:
+            ext[key] = fut.result(timeout=10)
+        except Exception as e:
+            print(f"[SignalDesk] {key} failed: {e}")
+            ext[key] = _fallback(key)
+
+    (
+        vix_data,
+        global_data,
+        fii_data,
+        mtf_data,
+        news_data,
+        adv_dec,
+        opts_data,
+        quant_data,
+    ) = (
+        ext["vix"],
+        ext["global"],
+        ext["fii"],
+        ext["mtf"],
+        ext["news"],
+        ext["adv_dec"],
+        ext["options"],
+        ext.get("quant", {}),
+    )
+    quant_conf = quant_data.get("confidence", 0) or 0
+
+    # Execute Strategy Pattern
+    strategy_data = {
+        "opts_data": opts_data, "news_data": news_data, "ts": ts,
+        "mtf_data": mtf_data, "vix_data": vix_data, "global_data": global_data,
+        "fii_data": fii_data, "quant_conf": quant_conf, "quant_data": quant_data,
+        "price": price, "levels": levels, "atr_v": atr_v, "df": df
+    }
+    
+    strategy_results = {}
+    for contributor in _get_contributors():
+        strategy_results.update(contributor.compute(strategy_data, strategy_results))
+        
+    opts_sentiment = strategy_results.get("options_sentiment", _compute_options_sentiment(opts_data))
+    oi_score, atm_iv = opts_sentiment["oi_score"], opts_sentiment["atm_iv"]
+    news_score = strategy_results.get("breadth_metrics", _compute_breadth_metrics(news_data))
+    
+    regime = strategy_results.get("regime")
+    if regime:
+        sig_data, is_long, fii_aligned = regime["sig_data"], regime["is_long"], regime["fii_aligned"]
+    else:
+        sig_data, is_long, fii_aligned = _compute_regime_signal(
+            ts, mtf_data, vix_data, global_data, fii_data, oi_score, news_score, quant_conf, quant_data
+        )
+
+    conditions = [
+        {
+            "label": "MACD confirms",
+            "met": (mn or 0) > (sn or 0) if is_long else (mn or 0) < (sn or 0),
+            "weight": 15,
+        },
+        {
+            "label": "MTF aligned",
+            "met": "BULL" in mtf_data.get("alignment", "")
+            if is_long
+            else "BEAR" in mtf_data.get("alignment", ""),
+            "weight": 15,
+        },
+        {"label": "OI not blocking", "met": abs(oi_score or 0) < 7, "weight": 15},
+        {"label": "Volume confirms", "met": vol_confirms, "weight": 15},
+        {"label": "FII aligned", "met": fii_aligned, "weight": 10},
+        {
+            "label": "RSI aligned",
+            "met": False
+            if rsi_v is None
+            else ((40 <= rsi_v <= 70) if is_long else (30 <= rsi_v <= 60)),
+            "weight": 5,
+        },
+        {"label": "Quant MTF confirms", "met": (quant_conf or 0) > 0.6, "weight": 5},
+        {
+            "label": "News supports",
+            "met": news_data.get("supports")
+            if is_long
+            else not news_data.get("supports"),
+            "weight": 5,
+        },
+        {
+            "label": "VIX acceptable",
+            "met": (vix_data.get("vix") or 99) < 20,
+            "weight": 5,
+        },
+        {
+            "label": "Global supports",
+            "met": global_data.get("supports")
+            if is_long
+            else not global_data.get("supports"),
+            "weight": 5,
+        },
+        {
+            "label": "StochRSI confirms",
+            "met": (stoch_k or 0) > (stoch_d or 0),
+            "weight": 5,
+        },
+        {
+            "label": "Candle confirms",
+            "met": ("BULL" in candle or candle == "HAMMER")
+            if is_long
+            else ("BEAR" in candle or candle == "SHOOTING_STAR"),
+            "weight": 5,
+        },
+    ]
+
+    total_weight = sum(c["weight"] for c in conditions)
+    earned_weight = sum(c["weight"] for c in conditions if c["met"])
+    qpct = round((earned_weight / total_weight) * 100, 1) if total_weight > 0 else 0
+    qlbl = (
+        "Strong Signal"
+        if qpct >= 90
+        else "Good Trade"
+        if qpct >= 75
+        else "Risky"
+        if qpct >= 60
+        else "Avoid"
+    )
+    met = sum(1 for c in conditions if c["met"])
+
+    tech = strategy_results.get("technical")
+    if tech:
+        entry_exit, sr_zone, ns, nr = tech["entry_exit"], tech["sr_zone"], tech["ns"], tech["nr"]
+    else:
+        entry_exit, sr_zone, ns, nr = _compute_trade_levels(price, levels, atr_v, sig_data.get("signal"))
+        
+    monday = strategy_results.get("volatility", _compute_risk_metrics(ts, vix_data, levels, price, atr_v))
+
+    agent_analysis = _compute_summary(
+        is_long,
+        ns,
+        nr,
+        sup_str,
+        res_str,
+        vix_data,
+        rsi_v,
+        mn,
+        sn,
+        vol_confirms,
+        global_data,
+        fii_aligned,
+        sig_data,
+        entry_exit,
+    )
+
+    elapsed = round(_time.time() - t_start, 2)
+    market_overview["candle_momentum"] = candle_momentum
+
+    result = _build_response(
+        symbol,
+        interval,
+        price,
+        chg,
+        sig_data,
+        agent_analysis,
+        qpct,
+        qlbl,
+        conditions,
+        met,
+        market_overview,
+        atm_iv,
+        vix_data,
+        fii_data,
+        fii_aligned,
+        opts_data,
+        news_data,
+        levels,
+        quant_conf,
+        quant_data,
+        mtf_data,
+        sr_zone,
+        adv_dec,
+        global_data,
+        monday,
+        entry_exit,
+        chart,
+        ns,
+        nr,
+        sup_str,
+        res_str,
+        elapsed,
+    )
+
+    C.put(cache_key, result, C.TTL_SIGNALDESK)
+    return result
+
+
+def _fallback(key):
+    """Safe fallback values when a concurrent data fetch fails."""
+    defaults = {
+        "vix": {
+            "vix": None,
+            "change_pct": None,
+            "regime": "UNKNOWN",
+            "premium_multiplier": 1.0,
+            "strategy_bias": "NEUTRAL",
+            "history": [],
+        },
+        "global": {"markets": {}, "bullish_count": 0, "total": 0, "bias": "MIXED"},
+        "fii": {
+            "fii_net": 0,
+            "dii_net": 0,
+            "combined": 0,
+            "fii_bias": "NEUTRAL",
+            "dii_bias": "NEUTRAL",
+            "streak": 0,
+            "streak_note": "",
+            "note": "Data unavailable",
+            "is_weekend": False,
+            "history": [],
+        },
+        "mtf": {"timeframes": {}, "alignment": "MIXED"},
+        "news": {
+            "score": 0,
+            "label": "NEUTRAL",
+            "articles": [],
+            "total_articles": 0,
+            "avg_polarity": 0,
+            "note": "Unavailable",
+        },
+        "adv_dec": {
+            "advances": 0,
+            "declines": 0,
+            "unchanged": 0,
+            "total": 0,
+            "mood": "NEUTRAL",
+            "advance_pct": 0,
+            "note": "Unavailable",
+        },
+        "options": {
+            "symbol": "NIFTY",
+            "spot": None,
+            "error": "unavailable",
+            "pcr": {"pcr": 1.0, "signal": "neutral"},
+            "max_pain": None,
+            "oi_score": 0,
+            "atm_iv": None,
+            "top_ce_oi": [],
+            "top_pe_oi": [],
+        },
+        "quant": {"confidence": 0, "signal": "NEUTRAL", "score": 0, "returns": {}},
+    }
+    return defaults.get(key, {})

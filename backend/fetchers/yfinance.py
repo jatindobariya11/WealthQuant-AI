@@ -1,3 +1,4 @@
+import logging
 import pandas as pd
 
 import cache as _cache
@@ -6,6 +7,75 @@ from base_indicators import candle_pattern
 from core.shared_features import *
 
 from .config import *
+from .utils import _safe, _supertrend
+
+logger = logging.getLogger("fetchers.yfinance")
+
+
+def _fetch_historical_fallback(symbol: str, interval: str) -> tuple[pd.DataFrame, bool]:
+    """
+    Query genuine historical records from PostgreSQL ohlcv_history.
+    Validates symbol, timeframe, timestamp ordering, and OHLCV invariants.
+    Returns (DataFrame, is_stale: bool). If no valid data, returns (empty DataFrame, False).
+    """
+    try:
+        import psycopg2
+        from pipeline.config import POSTGRES_CONFIG
+
+        conn = psycopg2.connect(
+            host=POSTGRES_CONFIG["host"],
+            port=POSTGRES_CONFIG["port"],
+            dbname=POSTGRES_CONFIG["database"],
+            user=POSTGRES_CONFIG["user"],
+            password=POSTGRES_CONFIG["password"],
+            connect_timeout=3,
+        )
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT timestamp, open, high, low, close, volume 
+            FROM ohlcv_history 
+            WHERE symbol = %s AND timeframe = %s 
+            ORDER BY timestamp DESC 
+            LIMIT 100;
+            """,
+            (symbol.upper(), interval),
+        )
+        rows = cur.fetchall()
+        conn.close()
+
+        if not rows:
+            return pd.DataFrame(), False
+
+        data = []
+        for r in reversed(rows):
+            ts, o, h, l, c, v = r
+            if o is None or h is None or l is None or c is None:
+                continue
+            o, h, l, c = float(o), float(h), float(l), float(c)
+            # Validate invariants
+            if h < l or h < o or h < c or l > o or l > c or c <= 0:
+                continue
+            data.append(
+                {
+                    "Datetime": ts,
+                    "Open": o,
+                    "High": h,
+                    "Low": l,
+                    "Close": c,
+                    "Volume": int(v) if v is not None else 0,
+                }
+            )
+
+        if len(data) < 10:
+            return pd.DataFrame(), False
+
+        df = pd.DataFrame(data)
+        df.set_index("Datetime", inplace=True)
+        return df, True
+    except Exception as e:
+        logger.warning(f"Historical fallback query failed for {symbol}: {e}")
+        return pd.DataFrame(), False
 
 
 def fetch_ohlc_and_indicators(symbol: str, interval: str) -> dict:
@@ -42,11 +112,29 @@ def fetch_ohlc_and_indicators(symbol: str, interval: str) -> dict:
                 ticker = yf.Ticker(yf_sym)
                 df = ticker.history(period=yf_per, interval=yf_int, timeout=12)
 
+        is_fallback_historical = False
         if df is None or df.empty:
             logger.warning(
-                f"Empty dataframe from yfinance for {symbol}. Generating fallback candles."
+                f"Empty dataframe from yfinance for {symbol}. Attempting genuine historical database fallback."
             )
-            df = _generate_fallback_df(symbol, interval)
+            df, is_fallback_historical = _fetch_historical_fallback(symbol, interval)
+            if df is None or df.empty:
+                logger.warning(
+                    f"No market data available for {symbol} ({interval}) from live provider or historical database."
+                )
+                return {
+                    "source": "none",
+                    "error": "DATA_UNAVAILABLE",
+                    "data_status": "DATA_UNAVAILABLE",
+                    "detail": f"Live market data provider returned empty dataframe for {symbol} and no valid historical database records exist.",
+                    "ltp": None,
+                    "candles": [],
+                    "market_overview": {
+                        "ltp": None,
+                        "data_status": "DATA_UNAVAILABLE",
+                        "is_stale": True,
+                    },
+                }
 
         # FIX: Deduplicate index to prevent "cannot reindex on an axis with duplicate labels"
         df = df[~df.index.duplicated(keep="last")]
@@ -145,12 +233,20 @@ def fetch_ohlc_and_indicators(symbol: str, interval: str) -> dict:
                 }
             )
 
+        source_name = "postgresql_cached" if is_fallback_historical else "yfinance"
+        data_status = "STALE_DATA" if is_fallback_historical else "LIVE"
+
         ltp = round(float(close.iloc[-1]), 2)
         result = {
-            "source": "yfinance",
+            "source": source_name,
+            "data_status": data_status,
+            "is_stale": is_fallback_historical,
             "ltp": ltp,
             "candles": candles,
             "market_overview": {
+                "source": source_name,
+                "data_status": data_status,
+                "is_stale": is_fallback_historical,
                 "ltp": ltp,
                 "change_pct": round(
                     float((close.iloc[-1] - close.iloc[-2]) / close.iloc[-2] * 100), 2

@@ -1,6 +1,9 @@
+import logging
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
+
+logger = logging.getLogger("fetchers.orchestrator")
 
 import numpy as np
 import pandas as pd
@@ -13,6 +16,8 @@ from base_indicators import safe
 from core.shared_features import *
 
 from .config import *
+from .nse import _nse_get
+from .yfinance import _yfinance_ltp
 
 
 def fetch_global_data() -> dict:

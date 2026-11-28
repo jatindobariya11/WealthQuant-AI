@@ -1,3 +1,4 @@
+import logging
 import time
 from datetime import datetime, timezone
 
@@ -9,6 +10,8 @@ import nse_cookie_manager
 from core.shared_features import *
 
 from .config import *
+
+logger = logging.getLogger("fetchers.options")
 
 
 def fetch_options_chain(symbol: str, num_expiries: int = 1) -> dict:

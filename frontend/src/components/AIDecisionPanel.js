@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 
 /* ─────────────────────────────────────────────────
    AI Final Decision Panel — WealthQuant V7.4
@@ -242,21 +242,26 @@ function MetricChip({ label, value, color = "#fff", accent = false }) {
   );
 }
 
+let cssInjected = false;
+function ensureDecisionStyles() {
+  if (cssInjected || typeof document === 'undefined') return;
+  try {
+    const el = document.createElement("style");
+    el.textContent = css;
+    document.head.appendChild(el);
+    cssInjected = true;
+  } catch (_) {}
+}
+
 /* ═══════════════════════════════════════════════════
    MAIN COMPONENT
 ═══════════════════════════════════════════════════ */
 export default function AIDecisionPanel({ pipelineData, symbol = "NIFTY", loading = false }) {
   const [revealed, setRevealed] = useState(false);
-  const styleRef = useRef(null);
 
   /* Inject CSS once */
   useEffect(() => {
-    if (styleRef.current) return;
-    const el = document.createElement("style");
-    el.textContent = css;
-    document.head.appendChild(el);
-    styleRef.current = el;
-    return () => { try { document.head.removeChild(el); } catch {} };
+    ensureDecisionStyles();
   }, []);
 
   /* Trigger entrance animation on data arrival */

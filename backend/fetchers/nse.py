@@ -1,3 +1,5 @@
+import logging
+import threading
 import time
 
 import requests
@@ -5,6 +7,11 @@ import requests
 from core.shared_features import *
 
 from .config import *
+
+logger = logging.getLogger("fetchers.nse")
+_session = None
+_session_ts = 0.0
+_session_lock = threading.Lock()
 
 
 def _get_session(force: bool = False) -> requests.Session:

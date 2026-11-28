@@ -24,34 +24,7 @@ import math
 import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse as BaseJSONResponse
-
-
-def sanitize_json_values(obj):
-    if isinstance(obj, dict):
-        return {k: sanitize_json_values(v) for k, v in obj.items()}
-    elif isinstance(obj, list):
-        return [sanitize_json_values(v) for v in obj]
-    elif isinstance(obj, float):
-        if math.isnan(obj) or math.isinf(obj):
-            return None
-        return obj
-    elif isinstance(obj, (np.floating, np.float32, np.float64)):
-        v = float(obj)
-        if math.isnan(v) or math.isinf(v):
-            return None
-        return v
-    elif isinstance(obj, (np.integer, np.int32, np.int64)):
-        return int(obj)
-    return obj
-
-
-class SafeJSONResponse(BaseJSONResponse):
-    def render(self, content) -> bytes:
-        return super().render(sanitize_json_values(content))
-
-
-JSONResponse = SafeJSONResponse
+from core.responses import JSONResponse, SafeJSONResponse, sanitize_json_values
 import asyncio
 import threading
 from contextlib import asynccontextmanager
@@ -125,6 +98,16 @@ from pipeline.prediction_store import prediction_store
 from pipeline.scheduler import scheduler as wq_scheduler
 from pipeline_routes import auth_router, explainability_router
 from pipeline_routes import router as pipeline_router
+from routes.cache import router as cache_router
+from routes.health import (
+    api_latencies as _api_latencies,
+    api_latencies_lock as _api_latencies_lock,
+    router as health_router,
+)
+from routes.market import router as market_router
+from routes.providers import router as providers_router
+from routes.quant import router as quant_router
+from routes.websocket import router as ws_router
 
 # ── V9.0-V10.0 Research, Alpha, Incubation & Replay Engine ─────────────────
 _research_router = None
@@ -153,30 +136,40 @@ async def _async_precomputation_worker():
     while True:
         try:
             for sym in ["NIFTY", "BANKNIFTY"]:
-                t0 = time.perf_counter()
-                res = await orchestrator.run(sym, "5m", skip_llm=True)
-                latency_ms = (time.perf_counter() - t0) * 1000
+                for interval in ["15m", "5m"]:
+                    t0 = time.perf_counter()
+                    res = await orchestrator.run(sym, interval, skip_llm=False)
+                    latency_ms = (time.perf_counter() - t0) * 1000
 
-                prob_dict = res.probabilities.to_dict()
-                prob_dict["latency_ms"] = round(latency_ms, 2)
-                prob_dict["stage_latencies"] = {
-                    k: round(v, 2) for k, v in res.stage_latencies.items()
-                }
-                prob_dict["cached"] = False
+                    result_dict = sanitize_json_values(res.to_dict())
+                    prediction_store.lock(
+                        sym,
+                        interval,
+                        result_dict,
+                        latency_ms,
+                        namespace="pipeline",
+                    )
 
-                prediction_store.lock(
-                    sym,
-                    "5m",
-                    sanitize_json_values(prob_dict),
-                    latency_ms,
-                    namespace="pipeline_prob",
-                )
+                    prob_dict = res.probabilities.to_dict()
+                    prob_dict["latency_ms"] = round(latency_ms, 2)
+                    prob_dict["stage_latencies"] = {
+                        k: round(v, 2) for k, v in res.stage_latencies.items()
+                    }
+                    prob_dict["cached"] = False
+
+                    prediction_store.lock(
+                        sym,
+                        interval,
+                        sanitize_json_values(prob_dict),
+                        latency_ms,
+                        namespace="pipeline_prob",
+                    )
             await asyncio.sleep(60)  # Precompute every 60s
         except asyncio.CancelledError:
             break
         except Exception as e:
             print(f"[AsyncPrecompute] Error during background prediction: {e}")
-            await asyncio.sleep(60)
+            await asyncio.sleep(30)
 
 
 @asynccontextmanager
@@ -226,7 +219,7 @@ async def _lifespan(app: FastAPI):
     await pipeline_db.close()
 
 
-app = FastAPI(title="WealthQuant Market Intelligence API", lifespan=_lifespan)
+app = FastAPI(title="WealthQuant Market Intelligence API", lifespan=_lifespan, default_response_class=SafeJSONResponse)
 
 
 # FIX-009: Request Size Limits
@@ -262,18 +255,28 @@ app.include_router(auth_router)
 app.include_router(pipeline_router)
 app.include_router(explainability_router)
 app.include_router(dashboard_router)
-if _research_router is not None:
-    app.include_router(_research_router)
-    print("[FastAPI] Research Laboratory routes registered at /api/research/*")
-if _alpha_router is not None:
-    app.include_router(_alpha_router)
-    print("[FastAPI] Alpha Discovery Engine routes registered at /api/alpha/*")
-if _incubation_router is not None:
-    app.include_router(_incubation_router)
-    print("[FastAPI] Incubation Platform routes registered at /api/incubation/*")
-if _replay_router is not None:
-    app.include_router(_replay_router)
-    print("[FastAPI] Replay Engine routes registered at /api/replay/*")
+# ── Active Core Platform Routers ──
+app.include_router(ws_router)
+app.include_router(health_router)
+app.include_router(market_router)
+app.include_router(quant_router)
+app.include_router(cache_router)
+
+# ── Optional/Dormant Prototype Routers (Disabled by default to prune unused APIs) ──
+if os.getenv("ENABLE_BROKER_PROTOTYPES", "0").lower() in ("1", "true"):
+    app.include_router(providers_router)
+    print("[FastAPI] Broker prototype routes registered at /api/groww/* and /api/av/*")
+
+if os.getenv("ENABLE_RESEARCH_LAB", "0").lower() in ("1", "true"):
+    if _research_router is not None:
+        app.include_router(_research_router)
+    if _alpha_router is not None:
+        app.include_router(_alpha_router)
+    if _incubation_router is not None:
+        app.include_router(_incubation_router)
+    if _replay_router is not None:
+        app.include_router(_replay_router)
+    print("[FastAPI] Research Laboratory & Alpha Discovery routes registered")
 
 # ── Production Hardened CORS ───────────────────────────────
 origins = [
@@ -288,8 +291,9 @@ from fastapi.middleware.gzip import GZipMiddleware
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["*"],
     allow_headers=["*"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=1000)
@@ -315,10 +319,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     )
 
 
-# ── Performance Timing Middleware ──────────────────────────
-# Rolling latency window for /api/metrics
-_api_latencies: list[float] = []
-_api_latencies_lock = __import__("threading").Lock()
+# Rolling latency window imported from routes.health as _api_latencies, _api_latencies_lock
 
 
 @app.middleware("http")
