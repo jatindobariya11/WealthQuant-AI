@@ -6,7 +6,7 @@ Designed and built by **Jatin Dobariya**, an AI Product Designer with 8+ years o
 
 WealthQuant is an AI-powered market intelligence platform for **NSE indices (NIFTY 50, BANKNIFTY, and FINNIFTY)**. It combines real-time market data, options analytics, AI-assisted probability forecasting, explainable AI, and quantitative research into a unified platform for data-driven market analysis.
 
-> **Note:** WealthQuant is a research and analytics platform. It is **not** an automated trading system. The platform provides AI-assisted insights to support decision-making, while users remain responsible for their own investment decisions.
+> **Disclaimer:** Not investment advice — research prototype only. WealthQuant is a research and analytics platform, not an automated trading system, and users remain solely responsible for their own investment decisions.
 
 ---
 
@@ -234,8 +234,6 @@ PostgreSQL Database
 ```
 backend/
 frontend/
-docs/
-scripts/
 README.md
 .gitignore
 ```
@@ -247,6 +245,7 @@ README.md
 ## Backend
 
 ```bash
+cd backend
 pip install -r requirements.txt
 uvicorn main:app --reload
 ```
