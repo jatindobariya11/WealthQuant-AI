@@ -1,4 +1,4 @@
-﻿"""
+"""
 WealthQuant V6.3 - Alpha Verification Audit
 Executes strict leakage checks, ablation studies, walk-forward validation (20 folds),
 robustness simulations, and computes the Research Health Score.
@@ -50,13 +50,13 @@ def audited_meta_process(self, ensemble, regime, symbol="DEFAULT"):
         ensemble (Any): Parameter ensemble.
         regime (Any): Parameter regime.
         symbol (Any): Parameter symbol.
-        
+
     Returns:
         Any: The computed result.
-        
+
     Raises:
         Exception: If the operation fails.
-        
+
     Examples:
         >>> result = audited_meta_process()
     """
@@ -703,13 +703,13 @@ async def main():
 
     Args:
         None
-        
+
     Returns:
         Any: The computed result.
-        
+
     Raises:
         Exception: If the operation fails.
-        
+
     Examples:
         >>> result = main()
     """

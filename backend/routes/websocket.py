@@ -6,13 +6,12 @@ Provides real-time authenticated price and market quote updates to Dashboard cli
 import asyncio
 import logging
 from datetime import datetime, timezone
-from typing import Optional
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 
+from constants import NIFTY_50
 from core.security import verify_token_websocket
 from data_fetchers import get_ltp_with_fallback
-from constants import NIFTY_50
 
 logger = logging.getLogger("wealthquant.routes.websocket")
 
@@ -67,15 +66,21 @@ async def websocket_live_route(websocket: WebSocket, symbol: str):
 
     # 3. Accept valid client
     await websocket.accept()
-    logger.info(f"WebSocket client connected for {sym} (user: {user_payload.get('sub', 'unknown')})")
+    logger.info(
+        f"WebSocket client connected for {sym} (user: {user_payload.get('sub', 'unknown')})"
+    )
 
     try:
         while True:
             # 4. Fetch canonical quote from existing caching layer
             quote = get_ltp_with_fallback(sym)
             ltp = quote.get("ltp") if isinstance(quote, dict) else None
-            source = quote.get("source", "unknown") if isinstance(quote, dict) else "unknown"
-            is_stale = quote.get("is_stale", False) if isinstance(quote, dict) else False
+            source = (
+                quote.get("source", "unknown") if isinstance(quote, dict) else "unknown"
+            )
+            is_stale = (
+                quote.get("is_stale", False) if isinstance(quote, dict) else False
+            )
 
             # Determine explicit data status
             if ltp is not None and source != "none" and not quote.get("error"):

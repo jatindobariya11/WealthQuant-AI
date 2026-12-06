@@ -18,13 +18,13 @@ def get_india_vix():
 
     Args:
         None
-        
+
     Returns:
         Any: The computed result.
-        
+
     Raises:
         Exception: If the operation fails.
-        
+
     Examples:
         >>> result = get_india_vix()
     """
@@ -124,13 +124,13 @@ def get_global_markets():
 
     Args:
         None
-        
+
     Returns:
         Any: The computed result.
-        
+
     Raises:
         Exception: If the operation fails.
-        
+
     Examples:
         >>> result = get_global_markets()
     """

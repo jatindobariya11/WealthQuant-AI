@@ -1,4 +1,4 @@
-﻿import logging
+import logging
 import os
 import time
 from typing import List, Optional
@@ -16,7 +16,9 @@ from dotenv import load_dotenv
 # Load configuration from environment
 # FIX-003: Secret Management (No fallback secrets)
 if not os.getenv("JWT_SECRET_KEY"):
-    env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+    env_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"
+    )
     if os.path.exists(env_path):
         load_dotenv(env_path)
 
@@ -67,7 +69,9 @@ def decode_token(token: str):
 optional_security = HTTPBearer(auto_error=False)
 
 
-def verify_token(credentials: Optional[HTTPAuthorizationCredentials] = Depends(optional_security)) -> dict:
+def verify_token(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(optional_security),
+) -> dict:
     """
     HTTPBearer authentication token dependency validation.
     Returns decoded token payload.
@@ -75,7 +79,11 @@ def verify_token(credentials: Optional[HTTPAuthorizationCredentials] = Depends(o
     """
     is_dev = os.getenv("ALLOW_ANONYMOUS_DEV_ADMIN") == "1"
 
-    if not credentials or not credentials.credentials or credentials.credentials in ("undefined", "null", ""):
+    if (
+        not credentials
+        or not credentials.credentials
+        or credentials.credentials in ("undefined", "null", "")
+    ):
         if is_dev:
             logger.warning(
                 "SECURITY WARNING: ALLOW_ANONYMOUS_DEV_ADMIN=1 is active; "

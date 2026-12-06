@@ -1024,13 +1024,13 @@ async def main_async():
 
     Args:
         None
-        
+
     Returns:
         Any: The computed result.
-        
+
     Raises:
         Exception: If the operation fails.
-        
+
     Examples:
         >>> result = main_async()
     """

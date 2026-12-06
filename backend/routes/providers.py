@@ -1,11 +1,9 @@
 import logging
 import traceback
-from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from core.responses import JSONResponse
-import yfinance as yf
 
+import yfinance as yf
 from alpha_vantage import get_daily_ohlcv, get_overview, get_quote
 from core.limiter import limiter
 from core.security import verify_token

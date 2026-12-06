@@ -1,5 +1,6 @@
 import math
 from typing import Any
+
 import numpy as np
 from fastapi.responses import JSONResponse as BaseJSONResponse
 

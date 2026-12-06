@@ -1,4 +1,4 @@
-﻿import logging
+import logging
 import os
 import sys
 
@@ -30,13 +30,13 @@ def train_hmm_for_symbol(symbol: str, yf_sym: str):
     Args:
         symbol (Any): Parameter symbol.
         yf_sym (Any): Parameter yf_sym.
-        
+
     Returns:
         Any: The computed result.
-        
+
     Raises:
         Exception: If the operation fails.
-        
+
     Examples:
         >>> result = train_hmm_for_symbol()
     """

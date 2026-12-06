@@ -2,7 +2,6 @@
 conftest.py — Pytest Configuration & Global Fixtures for WealthQuant V14.1
 """
 
-import asyncio
 import os
 import sys
 import time
@@ -60,6 +59,7 @@ def expired_token() -> str:
 
 # ── Database ──────────────────────────────────────────────────────────────────
 import pytest_asyncio
+
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session", autouse=True)
 async def init_test_database():
