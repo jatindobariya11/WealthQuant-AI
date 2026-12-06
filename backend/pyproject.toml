@@ -1,6 +1,7 @@
 [tool.ruff]
 line-length = 88
 target-version = "py39"
+exclude = ["vulture_whitelist.py", "yfinance"]
 
 [tool.ruff.lint]
 select = [
