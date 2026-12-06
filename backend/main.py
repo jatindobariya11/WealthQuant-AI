@@ -1,7 +1,10 @@
+import logging
 import os
 import sys
 import time
 import traceback
+
+logger = logging.getLogger(__name__)
 
 # Load .env file before any module imports read environment variables
 from dotenv import load_dotenv
