@@ -10,7 +10,7 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 
-from gamma_squeeze_engine import OptionStrike
+from gamma_squeeze_engine import GammaExposureCalculator, OptionStrike
 from pipeline.base import (
     InstitutionalOutput,
     MarketSnapshot,
