@@ -10,20 +10,25 @@ import asyncio
 import json
 import os
 import time
-import pytest
-import websockets
-import pandas as pd
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 import jwt
+import pandas as pd
+import pytest
+import websockets
 from dotenv import dotenv_values
-from fetchers.yfinance import fetch_ohlc_and_indicators, _fetch_historical_fallback
-from fetchers.sentiment import get_global_markets
-from fetchers.market import get_fii_dii
-import fetchers.utils as utils
 
-_ENV_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
-_REAL_SECRET = dotenv_values(_ENV_PATH).get("JWT_SECRET_KEY") or os.environ.get("JWT_SECRET_KEY")
+import fetchers.utils as utils
+from fetchers.market import get_fii_dii
+from fetchers.sentiment import get_global_markets
+from fetchers.yfinance import _fetch_historical_fallback, fetch_ohlc_and_indicators
+
+_ENV_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"
+)
+_REAL_SECRET = dotenv_values(_ENV_PATH).get("JWT_SECRET_KEY") or os.environ.get(
+    "JWT_SECRET_KEY"
+)
 
 
 def _make_token(payload: dict, expires_in: int = 3600) -> str:
@@ -31,9 +36,11 @@ def _make_token(payload: dict, expires_in: int = 3600) -> str:
     data["exp"] = time.time() + expires_in
     return jwt.encode(data, _REAL_SECRET, algorithm="HS256")
 
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 1. CHECKPOINT 2: SYNTHETIC DATA AUDIT & REMOVAL TESTS
 # ─────────────────────────────────────────────────────────────────────────────
+
 
 def test_generate_fallback_df_is_prohibited():
     """Verify that calling _generate_fallback_df raises RuntimeError."""
@@ -46,7 +53,10 @@ def test_empty_provider_response_never_synthesizes_fake_candles():
     """Verify that when live yfinance returns empty DataFrame and DB has no data, DATA_UNAVAILABLE contract is returned."""
     with patch("yfinance.download", return_value=pd.DataFrame()):
         with patch("yfinance.Ticker.history", return_value=pd.DataFrame()):
-            with patch("fetchers.yfinance._fetch_historical_fallback", return_value=(pd.DataFrame(), False)):
+            with patch(
+                "fetchers.yfinance._fetch_historical_fallback",
+                return_value=(pd.DataFrame(), False),
+            ):
                 res = fetch_ohlc_and_indicators("NONEXISTENT_XYZ", "15m")
                 assert res.get("source") == "none"
                 assert res.get("error") == "DATA_UNAVAILABLE"
@@ -71,6 +81,7 @@ def test_historical_fallback_validates_invariants():
 # ─────────────────────────────────────────────────────────────────────────────
 # 2. CHECKPOINT 3: MACRO CONTEXT VALIDATION TESTS
 # ─────────────────────────────────────────────────────────────────────────────
+
 
 def test_global_markets_has_global_syms():
     """Verify get_global_markets references _GLOBAL_SYMS and executes without NameError."""
@@ -103,6 +114,7 @@ def test_global_markets_graceful_degradation_on_failure():
 # 3. CHECKPOINT 4: WEBSOCKET AUTHENTICATION & STREAMING TESTS
 # ─────────────────────────────────────────────────────────────────────────────
 
+
 @pytest.mark.asyncio
 async def test_websocket_missing_token_rejected():
     """Verify unauthenticated WebSocket connection is closed with WS_1008_POLICY_VIOLATION."""
@@ -126,7 +138,9 @@ async def test_websocket_invalid_token_rejected():
 @pytest.mark.asyncio
 async def test_websocket_expired_token_rejected():
     """Verify WebSocket connection with expired JWT is rejected."""
-    expired_token = _make_token(payload={"sub": "trader", "roles": ["trader"]}, expires_in=-60)
+    expired_token = _make_token(
+        payload={"sub": "trader", "roles": ["trader"]}, expires_in=-60
+    )
     uri = f"ws://127.0.0.1:8000/ws/live/NIFTY?token={expired_token}"
     with pytest.raises(websockets.exceptions.InvalidStatus) as exc:
         async with websockets.connect(uri):

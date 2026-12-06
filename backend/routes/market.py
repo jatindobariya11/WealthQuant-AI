@@ -1,19 +1,16 @@
 import asyncio
-import json
 import logging
-import time
 import traceback
 from datetime import datetime, timezone
-from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException
 from fastapi.concurrency import run_in_threadpool
-from core.responses import JSONResponse
 
 import cache
 from api.server import engines as gamma_engines
 from api.server import fetch_live_metrics
 from api.server import fetcher as gamma_fetcher
+from core.responses import JSONResponse
 from core.thread_pools import yahoo_pool
 from data_fetcher import (
     BREEZE_API_KEY,
@@ -90,7 +87,9 @@ async def market_context():
 
         for idx, key in enumerate(["global", "vix", "fii_dii"]):
             if isinstance(res[idx], Exception):
-                logger.warning(f"[market-context] {key} failed or timed out: {res[idx]}")
+                logger.warning(
+                    f"[market-context] {key} failed or timed out: {res[idx]}"
+                )
                 results[key] = _MARKET_CTX_FALLBACKS[key]
             else:
                 results[key] = res[idx]

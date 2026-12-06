@@ -1,7 +1,10 @@
+import logging
 import os
 import sys
 import time
 import traceback
+
+logger = logging.getLogger(__name__)
 
 # Load .env file before any module imports read environment variables
 from dotenv import load_dotenv
@@ -19,44 +22,20 @@ try:
 except ImportError as e:
     print(f"[Init] Failed to load preflight checks: {e}")
 
-import math
 
-import numpy as np
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.middleware.cors import CORSMiddleware
-from core.responses import JSONResponse, SafeJSONResponse, sanitize_json_values
 import asyncio
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
 
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-import cache
 import database as DB
-import yfinance as yf
-from constants import NIFTY_50
 from core.limiter import limiter
-from core.security import verify_token
-from core.thread_pools import yahoo_pool
-from data_fetcher import (
-    BREEZE_API_KEY,
-    TRUEDATA_USER,
-    fetch_market_breadth_unified,
-    get_ltp_with_fallback,
-)
-from data_fetchers import get_fii_dii_async, get_global_markets, get_india_vix
-from groww_api import (
-    get_groww_quote,
-    get_holdings,
-    get_order_book,
-    get_positions,
-    place_order,
-)
-from prediction_engine import analyze_fii_trends
-from quant_mtf_engine import run_quant_mtf_engine, scan_with_quant_engine
-from screener import run_screener, sector_summary
+from core.responses import JSONResponse, SafeJSONResponse, sanitize_json_values
 from signaldesk_engine import build_signaldesk
 
 # ── Startup Cache Pre-Warmer ───────────────────────────────
@@ -91,7 +70,6 @@ def _prewarm_cache():
     print("[PreWarm] Cache pre-warm complete.")
 
 
-from dashboard_routes import get_dashboard_perf
 from dashboard_routes import router as dashboard_router
 from pipeline.db import pipeline_db
 from pipeline.prediction_store import prediction_store
@@ -101,7 +79,11 @@ from pipeline_routes import router as pipeline_router
 from routes.cache import router as cache_router
 from routes.health import (
     api_latencies as _api_latencies,
+)
+from routes.health import (
     api_latencies_lock as _api_latencies_lock,
+)
+from routes.health import (
     router as health_router,
 )
 from routes.market import router as market_router
@@ -417,7 +399,6 @@ _MARKET_CTX_FALLBACKS = {
 
 
 
-from fastapi.concurrency import run_in_threadpool
 
 
 
@@ -468,12 +449,7 @@ from fastapi.concurrency import run_in_threadpool
 # ─────────────────────────────────────────────
 # WealthQuant UI Integration Recovery Routes
 # ─────────────────────────────────────────────
-from fastapi import WebSocket
 
-from api.server import engines as gamma_engines
-from api.server import fetch_live_metrics, websocket_signals
-from api.server import fetcher as gamma_fetcher
-from institutional_detector import get_institutional_alerts
 
 
 

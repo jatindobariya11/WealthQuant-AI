@@ -33,13 +33,13 @@ def map_yf_symbol(symbol: str) -> str:
 
     Args:
         symbol (Any): Parameter symbol.
-        
+
     Returns:
         Any: The computed result.
-        
+
     Raises:
         Exception: If the operation fails.
-        
+
     Examples:
         >>> result = map_yf_symbol()
     """
@@ -138,13 +138,13 @@ async def main():
 
     Args:
         None
-        
+
     Returns:
         Any: The computed result.
-        
+
     Raises:
         Exception: If the operation fails.
-        
+
     Examples:
         >>> result = main()
     """

@@ -1,4 +1,4 @@
-﻿"""
+"""
 signaldesk_engine.py
 Main orchestrator. Imports ONLY from: base_indicators, data_fetchers,
 options_analyzer, constants, cache. No circular deps.
@@ -15,12 +15,18 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import threading
 import time as _time
 
+
 def _get_contributors():
     from signal_engine.contributors import (
-        OptionsContributor, BreadthContributor, VolatilityContributor,
-        MacroContributor, InstitutionalContributor, RegimeContributor, TechnicalContributor
+        BreadthContributor,
+        InstitutionalContributor,
+        MacroContributor,
+        OptionsContributor,
+        RegimeContributor,
+        TechnicalContributor,
+        VolatilityContributor,
     )
-    
+
     return [
         OptionsContributor(),
         BreadthContributor(),
@@ -30,6 +36,7 @@ def _get_contributors():
         RegimeContributor(),
         TechnicalContributor(),
     ]
+
 
 from datetime import datetime
 
@@ -222,13 +229,13 @@ def get_economic_calendar():
 
     Args:
         None
-        
+
     Returns:
         Any: The computed result.
-        
+
     Raises:
         Exception: If the operation fails.
-        
+
     Examples:
         >>> result = get_economic_calendar()
     """
@@ -795,13 +802,13 @@ def build_signaldesk(symbol, interval="1d"):
     Args:
         symbol (Any): Parameter symbol.
         interval (Any): Parameter interval.
-        
+
     Returns:
         Any: The computed result.
-        
+
     Raises:
         Exception: If the operation fails.
-        
+
     Examples:
         >>> result = build_signaldesk()
     """
@@ -939,26 +946,51 @@ def build_signaldesk(symbol, interval="1d"):
 
     # Execute Strategy Pattern
     strategy_data = {
-        "opts_data": opts_data, "news_data": news_data, "ts": ts,
-        "mtf_data": mtf_data, "vix_data": vix_data, "global_data": global_data,
-        "fii_data": fii_data, "quant_conf": quant_conf, "quant_data": quant_data,
-        "price": price, "levels": levels, "atr_v": atr_v, "df": df
+        "opts_data": opts_data,
+        "news_data": news_data,
+        "ts": ts,
+        "mtf_data": mtf_data,
+        "vix_data": vix_data,
+        "global_data": global_data,
+        "fii_data": fii_data,
+        "quant_conf": quant_conf,
+        "quant_data": quant_data,
+        "price": price,
+        "levels": levels,
+        "atr_v": atr_v,
+        "df": df,
     }
-    
+
     strategy_results = {}
     for contributor in _get_contributors():
         strategy_results.update(contributor.compute(strategy_data, strategy_results))
-        
-    opts_sentiment = strategy_results.get("options_sentiment", _compute_options_sentiment(opts_data))
+
+    opts_sentiment = strategy_results.get(
+        "options_sentiment", _compute_options_sentiment(opts_data)
+    )
     oi_score, atm_iv = opts_sentiment["oi_score"], opts_sentiment["atm_iv"]
-    news_score = strategy_results.get("breadth_metrics", _compute_breadth_metrics(news_data))
-    
+    news_score = strategy_results.get(
+        "breadth_metrics", _compute_breadth_metrics(news_data)
+    )
+
     regime = strategy_results.get("regime")
     if regime:
-        sig_data, is_long, fii_aligned = regime["sig_data"], regime["is_long"], regime["fii_aligned"]
+        sig_data, is_long, fii_aligned = (
+            regime["sig_data"],
+            regime["is_long"],
+            regime["fii_aligned"],
+        )
     else:
         sig_data, is_long, fii_aligned = _compute_regime_signal(
-            ts, mtf_data, vix_data, global_data, fii_data, oi_score, news_score, quant_conf, quant_data
+            ts,
+            mtf_data,
+            vix_data,
+            global_data,
+            fii_data,
+            oi_score,
+            news_score,
+            quant_conf,
+            quant_data,
         )
 
     conditions = [
@@ -1034,11 +1066,20 @@ def build_signaldesk(symbol, interval="1d"):
 
     tech = strategy_results.get("technical")
     if tech:
-        entry_exit, sr_zone, ns, nr = tech["entry_exit"], tech["sr_zone"], tech["ns"], tech["nr"]
+        entry_exit, sr_zone, ns, nr = (
+            tech["entry_exit"],
+            tech["sr_zone"],
+            tech["ns"],
+            tech["nr"],
+        )
     else:
-        entry_exit, sr_zone, ns, nr = _compute_trade_levels(price, levels, atr_v, sig_data.get("signal"))
-        
-    monday = strategy_results.get("volatility", _compute_risk_metrics(ts, vix_data, levels, price, atr_v))
+        entry_exit, sr_zone, ns, nr = _compute_trade_levels(
+            price, levels, atr_v, sig_data.get("signal")
+        )
+
+    monday = strategy_results.get(
+        "volatility", _compute_risk_metrics(ts, vix_data, levels, price, atr_v)
+    )
 
     agent_analysis = _compute_summary(
         is_long,

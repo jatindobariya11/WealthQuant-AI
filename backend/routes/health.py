@@ -1,13 +1,8 @@
-import asyncio
-import json
 import logging
 import threading
-import time
 from datetime import datetime, timezone
-from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from core.responses import JSONResponse
+from fastapi import APIRouter
 
 import cache
 from dashboard_routes import get_dashboard_perf
@@ -93,6 +88,7 @@ def health_check():
 def health_check_full():
     """Comprehensive diagnostic health check across subsystems."""
     import psutil
+
     from core.thread_pools import (
         db_pool,
         nse_pool,

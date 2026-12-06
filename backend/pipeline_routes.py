@@ -499,7 +499,9 @@ async def get_full_pipeline(
     request: Request,
     symbol: str,
     interval: IntervalEnum = Query(IntervalEnum.MIN_15, description="Bar interval"),
-    skip_llm: bool = Query(False, description="Skip slow LLM synthesis for fast response"),
+    skip_llm: bool = Query(
+        False, description="Skip slow LLM synthesis for fast response"
+    ),
     user: dict = Depends(RoleChecker(["admin", "trader"])),
 ):
     """

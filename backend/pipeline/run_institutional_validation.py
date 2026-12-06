@@ -1,4 +1,4 @@
-﻿"""
+"""
 WealthQuant Institutional Positioning Engine Validation Runner (V7).
 Executes comparative ablation tests between V6.3 baseline and V7 enhanced system,
 performs Monte Carlo/Bootstrap tests, and generates the final report.
@@ -34,13 +34,13 @@ def map_yf_symbol(symbol: str) -> str:
 
     Args:
         symbol (Any): Parameter symbol.
-        
+
     Returns:
         Any: The computed result.
-        
+
     Raises:
         Exception: If the operation fails.
-        
+
     Examples:
         >>> result = map_yf_symbol()
     """
@@ -191,13 +191,13 @@ async def run_validation_suite():
 
     Args:
         None
-        
+
     Returns:
         Any: The computed result.
-        
+
     Raises:
         Exception: If the operation fails.
-        
+
     Examples:
         >>> result = run_validation_suite()
     """

@@ -14,7 +14,7 @@ from pipeline.config import LLM_CONFIG
 
 # Optional ollama import
 try:
-    import ollama  # ruff: noqa: F401
+    import ollama  # noqa: F401
 
     OLLAMA_AVAILABLE = True
 except ImportError:

@@ -1,13 +1,8 @@
-import asyncio
-import json
 import logging
-import time
 import traceback
-from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
-from core.responses import JSONResponse
 
 import cache
 from constants import NIFTY_50

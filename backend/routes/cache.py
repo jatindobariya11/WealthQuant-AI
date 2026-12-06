@@ -1,9 +1,7 @@
 import logging
 from datetime import datetime, timezone
-from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from core.responses import JSONResponse
+from fastapi import APIRouter, Depends, Request
 
 import cache
 from core.limiter import limiter

@@ -1,4 +1,5 @@
 import logging
+
 import pandas as pd
 
 import cache as _cache
@@ -20,6 +21,7 @@ def _fetch_historical_fallback(symbol: str, interval: str) -> tuple[pd.DataFrame
     """
     try:
         import psycopg2
+
         from pipeline.config import POSTGRES_CONFIG
 
         conn = psycopg2.connect(

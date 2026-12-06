@@ -10,7 +10,6 @@ from core.shared_features import *
 
 from .config import *
 from .nse import _nse_get
-from .utils import refresh_nse_session
 
 logger = logging.getLogger("fetchers.market")
 
@@ -195,13 +194,13 @@ def fetch_market_snapshot(symbol: str) -> dict:
 
     Args:
         symbol (Any): Parameter symbol.
-        
+
     Returns:
         Any: The computed result.
-        
+
     Raises:
         Exception: If the operation fails.
-        
+
     Examples:
         >>> result = fetch_market_snapshot()
     """
@@ -412,15 +411,19 @@ async def get_fii_dii_async():
     if hit is not None:
         return hit
     try:
-        from fastapi.concurrency import run_in_threadpool
         from datetime import datetime
+
+        from fastapi.concurrency import run_in_threadpool
 
         res = await run_in_threadpool(fetch_fii_dii)
         if res and "error" not in res and res.get("fii_net") is not None:
             date_str = datetime.now().strftime("%d-%b-%Y")
-            formatted = _update_fii_cache_and_format(res["fii_net"], res["dii_net"], date_str)
+            formatted = _update_fii_cache_and_format(
+                res["fii_net"], res["dii_net"], date_str
+            )
             try:
                 import database as DB
+
                 await DB.save_fii_dii_async(date_str, res["fii_net"], res["dii_net"])
             except Exception:
                 pass
@@ -442,9 +445,12 @@ def get_fii_dii():
         res = fetch_fii_dii()
         if res and "error" not in res and res.get("fii_net") is not None:
             date_str = datetime.now().strftime("%d-%b-%Y")
-            formatted = _update_fii_cache_and_format(res["fii_net"], res["dii_net"], date_str)
+            formatted = _update_fii_cache_and_format(
+                res["fii_net"], res["dii_net"], date_str
+            )
             try:
                 import database as DB
+
                 DB.save_fii_dii(date_str, res["fii_net"], res["dii_net"])
             except Exception:
                 pass

@@ -22,7 +22,7 @@ from pipeline.config import REGIME_CONFIG
 
 # Optional HMM import
 try:
-    from hmmlearn import hmm  # ruff: noqa: F401
+    from hmmlearn import hmm  # noqa: F401
 
     HMM_AVAILABLE = True
 except ImportError:
