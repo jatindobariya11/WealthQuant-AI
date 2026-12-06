@@ -25,7 +25,7 @@ from pipeline.config import ENSEMBLE_CONFIG
 # Optional model imports
 try:
     import joblib
-    from sklearn.ensemble import (  # ruff: noqa: F401
+    from sklearn.ensemble import (  # noqa: F401
         GradientBoostingRegressor,
         RandomForestRegressor,
     )
