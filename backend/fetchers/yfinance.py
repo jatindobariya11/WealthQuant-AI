@@ -1,8 +1,7 @@
 import logging
 
-import pandas as pd
-
 import cache as _cache
+import pandas as pd
 import yfinance as yf
 from base_indicators import candle_pattern
 from core.shared_features import *
@@ -21,7 +20,6 @@ def _fetch_historical_fallback(symbol: str, interval: str) -> tuple[pd.DataFrame
     """
     try:
         import psycopg2
-
         from pipeline.config import POSTGRES_CONFIG
 
         conn = psycopg2.connect(
@@ -51,19 +49,19 @@ def _fetch_historical_fallback(symbol: str, interval: str) -> tuple[pd.DataFrame
 
         data = []
         for r in reversed(rows):
-            ts, o, h, l, c, v = r
-            if o is None or h is None or l is None or c is None:
+            ts, o, h, low_p, c, v = r
+            if o is None or h is None or low_p is None or c is None:
                 continue
-            o, h, l, c = float(o), float(h), float(l), float(c)
+            o, h, low_p, c = float(o), float(h), float(low_p), float(c)
             # Validate invariants
-            if h < l or h < o or h < c or l > o or l > c or c <= 0:
+            if h < low_p or h < o or h < c or low_p > o or low_p > c or c <= 0:
                 continue
             data.append(
                 {
                     "Datetime": ts,
                     "Open": o,
                     "High": h,
-                    "Low": l,
+                    "Low": low_p,
                     "Close": c,
                     "Volume": int(v) if v is not None else 0,
                 }

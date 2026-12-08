@@ -7,11 +7,10 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
-
 from constants import NIFTY_50
 from core.security import verify_token_websocket
 from data_fetchers import get_ltp_with_fallback
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 
 logger = logging.getLogger("wealthquant.routes.websocket")
 

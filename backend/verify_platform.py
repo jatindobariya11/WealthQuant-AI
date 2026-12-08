@@ -35,7 +35,7 @@ def is_port_open(port):
         try:
             s.connect(("127.0.0.1", port))
             return True
-        except:
+        except Exception:
             return False
 
 
@@ -188,7 +188,7 @@ async def main():
                     missing = await conn.fetchval(
                         "SELECT COUNT(*) FROM options_intelligence WHERE pcr IS NULL"
                     )
-                except:
+                except Exception:
                     pass
                 dashboard.append(f"- **Options Feed Missing/NULL Rows:** {missing}")
 
@@ -197,7 +197,7 @@ async def main():
                         "SELECT MAX(timestamp) FROM ohlcv_history WHERE symbol = 'NIFTY'"
                     )
                     dashboard.append(f"- **Last NIFTY OHLCV:** {last_ohlcv}")
-                except:
+                except Exception:
                     pass
     except Exception as sch_err:
         dashboard.append(f"- **Scheduler Check Failed:** {sch_err}")

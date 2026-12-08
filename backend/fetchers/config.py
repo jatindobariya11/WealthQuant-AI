@@ -2,7 +2,6 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
-
 from core.shared_features import *
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=8)

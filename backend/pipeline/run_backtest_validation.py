@@ -12,7 +12,6 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
-
 import yfinance as yf
 
 # Ensure path includes backend so we can import packages

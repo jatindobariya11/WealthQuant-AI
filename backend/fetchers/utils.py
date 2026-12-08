@@ -3,7 +3,6 @@ from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd
-
 from core.shared_features import *
 
 from .config import *

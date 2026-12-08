@@ -3,7 +3,6 @@ import threading
 import time
 
 import requests
-
 from core.shared_features import *
 
 from .config import *

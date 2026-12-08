@@ -1,10 +1,9 @@
 import os
 from datetime import datetime
 
+import cache as C
 import pandas as pd
 import requests
-
-import cache as C
 import yfinance as yf
 from base_indicators import safe
 from core.shared_features import *
@@ -199,7 +198,7 @@ def get_global_markets():
                                     break
                         single_df = single_df.dropna(subset=["Close"])
                         return n, single_df
-                except:
+                except Exception:
                     pass
                 return n, pd.DataFrame()
 
@@ -213,7 +212,7 @@ def get_global_markets():
                         n, single_df = fut.result()
                         if not single_df.empty and len(single_df) >= 2:
                             batch_results[n] = single_df
-                    except:
+                    except Exception:
                         pass
 
         # Process results
@@ -279,7 +278,7 @@ def get_news_sentiment(query="Nifty Indian stock market", max_articles=10):
         from textblob import TextBlob  # type: ignore
 
         has_tb = True
-    except:
+    except Exception:
         has_tb = False
 
     articles = []
@@ -308,7 +307,7 @@ def get_news_sentiment(query="Nifty Indian stock market", max_articles=10):
                 for a in resp.json().get("articles", [])
                 if a.get("title")
             ]
-        except:
+        except Exception:
             pass
     if not articles:
         try:
@@ -326,7 +325,7 @@ def get_news_sentiment(query="Nifty Indian stock market", max_articles=10):
                 for n in news[:max_articles]
                 if n.get("title") and n.get("providerPublishTime", 0) > 0
             ]
-        except:
+        except Exception:
             pass
     if not articles:
         result = {
@@ -385,7 +384,7 @@ def get_news_sentiment(query="Nifty Indian stock market", max_articles=10):
             scored.append({**a, "sentiment": lbl, "polarity": round(pol, 3)})
             total_pos += pos
             total_neg += neg
-        except:
+        except Exception:
             scored.append({**a, "sentiment": "NEUTRAL", "polarity": 0})
 
     score = total_pos - total_neg

@@ -5,7 +5,6 @@ test_db_pool.py — Pillar 3: Database Connection Pool & Integrity Tests
 import asyncio
 
 import pytest
-
 from pipeline.db import pipeline_db
 
 

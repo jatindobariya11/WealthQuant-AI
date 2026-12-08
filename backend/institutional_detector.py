@@ -112,7 +112,6 @@ def detect_institutional_activity(symbol: str) -> dict:
         dict with 'active_alerts', 'total_events_24h', 'last_scan', etc.
     """
     import pandas as pd
-
     import yfinance as yf
 
     yf_symbol = _to_yf_symbol(symbol)

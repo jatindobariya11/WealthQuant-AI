@@ -28,15 +28,14 @@ import threading
 from contextlib import asynccontextmanager
 from datetime import datetime
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.middleware.cors import CORSMiddleware
-from slowapi import _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
-
 import database as DB
 from core.limiter import limiter
 from core.responses import JSONResponse, SafeJSONResponse, sanitize_json_values
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from signaldesk_engine import build_signaldesk
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
 # ── Startup Cache Pre-Warmer ───────────────────────────────
 _PREWARM_INDICES = ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "SENSEX"]
@@ -201,7 +200,11 @@ async def _lifespan(app: FastAPI):
     await pipeline_db.close()
 
 
-app = FastAPI(title="WealthQuant Market Intelligence API", lifespan=_lifespan, default_response_class=SafeJSONResponse)
+app = FastAPI(
+    title="WealthQuant Market Intelligence API",
+    lifespan=_lifespan,
+    default_response_class=SafeJSONResponse,
+)
 
 
 # FIX-009: Request Size Limits
@@ -341,8 +344,6 @@ def root():
 # ─────────────────────────────────────────────
 
 
-
-
 # ─────────────────────────────────────────────
 # Platform Performance Metrics
 # ─────────────────────────────────────────────
@@ -380,13 +381,9 @@ _MARKET_CTX_FALLBACKS = {
 }
 
 
-
-
 # ─────────────────────────────────────────────
 # Advance / Decline (Market Breadth)
 # ─────────────────────────────────────────────
-
-
 
 
 # Signal Desk routes are now handled by signal_desk_v2 above.
@@ -395,22 +392,12 @@ _MARKET_CTX_FALLBACKS = {
 # Options and Market Data v2 are now handled above.
 
 
-
-
-
-
-
-
-
-
 # FIX #3 — removed /api/sectors endpoint: it ran a full ~15s Nifty50 scan
 # redundantly. Sector data is already included in /api/screener response
 # under the "sectors" key. Use that instead.
 # Quant MTF  — static scan routes BEFORE {symbol}
 # (FIX #17, #18 — route ordering prevents /scan/nifty50 matching {symbol})
 # ─────────────────────────────────────────────
-
-
 
 
 # Parameterized LAST — avoids shadowing static routes above
@@ -422,26 +409,10 @@ _MARKET_CTX_FALLBACKS = {
 # ─────────────────────────────────────────────
 
 
-
-
-
-
 # ─────────────────────────────────────────────
 # Groww Trading API  (live NSE data + order management)
 # Requires: GROWW_AUTH_TOKEN set in groww_api.py
 # ─────────────────────────────────────────────
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 # (duplicate routes removed — canonical definitions are above)
@@ -449,15 +420,6 @@ _MARKET_CTX_FALLBACKS = {
 # ─────────────────────────────────────────────
 # WealthQuant UI Integration Recovery Routes
 # ─────────────────────────────────────────────
-
-
-
-
-
-
-
-
-
 
 
 if __name__ == "__main__":

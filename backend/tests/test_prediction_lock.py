@@ -6,7 +6,6 @@ import asyncio
 from datetime import datetime
 
 import pytest
-
 from pipeline.prediction_store import (
     PredictionRecord,
     PredictionState,

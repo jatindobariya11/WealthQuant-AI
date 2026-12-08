@@ -24,5 +24,5 @@ class TechnicalContributor(SignalContributor):
                     "nr": nr,
                 }
             }
-        except:
+        except Exception:
             return {}

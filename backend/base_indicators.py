@@ -25,7 +25,7 @@ def safe(v, dec=2):
         if np.isnan(x) or np.isinf(x):
             return None
         return round(x, dec)
-    except:
+    except Exception:
         return None
 
 
@@ -273,7 +273,7 @@ def calc_vol_ratio(df):
         va = vol_ma20.iloc[-1]
         vn = vol.iloc[-1]
         return round(float(vn / va), 2) if va > 0 else 1.0
-    except:
+    except Exception:
         return 1.0
 
 

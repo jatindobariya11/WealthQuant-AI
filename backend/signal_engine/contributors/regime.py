@@ -27,5 +27,5 @@ class RegimeContributor(SignalContributor):
                     "fii_aligned": fii_aligned,
                 }
             }
-        except:
+        except Exception:
             return {}

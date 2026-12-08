@@ -310,7 +310,7 @@ def _update_fii_cache_and_format(fii, dii, date_str):
         if os.path.exists(FII_CACHE):
             with open(FII_CACHE) as f:
                 file_cache = json.load(f)
-    except:
+    except Exception:
         pass
 
     if not file_cache or (
@@ -321,7 +321,7 @@ def _update_fii_cache_and_format(fii, dii, date_str):
         try:
             with open(FII_CACHE, "w") as f:
                 json.dump(file_cache, f)
-        except:
+        except Exception:
             pass
 
     if fii == 0 and dii == 0 and file_cache:
@@ -389,7 +389,7 @@ def _get_fii_fallback(error_msg):
                         "is_weekend": False,
                         "history": fc[-10:],
                     }
-    except:
+    except Exception:
         pass
     return {
         "fii_net": 0,

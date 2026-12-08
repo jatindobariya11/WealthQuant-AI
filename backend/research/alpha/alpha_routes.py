@@ -8,9 +8,8 @@ Mounts at /api/alpha/* — completely separate from main production prediction e
 """
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException
-from pydantic import BaseModel
-
 from pipeline.db import pipeline_db
+from pydantic import BaseModel
 
 from .alpha_engine import AlphaEngine, AlphaEngineConfig
 from .db_schema import create_alpha_tables, get_alpha_db_stats

@@ -17,5 +17,5 @@ class VolatilityContributor(SignalContributor):
                 data.get("atr_v"),
             )
             return {"volatility": monday}
-        except:
+        except Exception:
             return {}

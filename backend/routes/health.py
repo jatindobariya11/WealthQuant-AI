@@ -2,10 +2,9 @@ import logging
 import threading
 from datetime import datetime, timezone
 
-from fastapi import APIRouter
-
 import cache
 from dashboard_routes import get_dashboard_perf
+from fastapi import APIRouter
 from pipeline.db import pipeline_db
 from pipeline.prediction_store import prediction_store
 from pipeline.scheduler import scheduler as wq_scheduler
@@ -88,7 +87,6 @@ def health_check():
 def health_check_full():
     """Comprehensive diagnostic health check across subsystems."""
     import psutil
-
     from core.thread_pools import (
         db_pool,
         nse_pool,

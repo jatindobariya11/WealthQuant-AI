@@ -15,7 +15,6 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
-
 import yfinance as yf
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))

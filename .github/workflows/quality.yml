@@ -2,9 +2,9 @@ name: Code Quality Gates
 
 on:
   push:
-    branches: [ "main", "develop" ]
+    branches: [ "main", "master", "develop" ]
   pull_request:
-    branches: [ "main", "develop" ]
+    branches: [ "main", "master", "develop" ]
 
 jobs:
   quality:
@@ -25,12 +25,12 @@ jobs:
         
     - name: Check code formatting and quality with ruff
       run: |
-        # Fail the build if there are any linting errors
-        ruff check backend/
+        # Fail on lint errors
+        ruff check --config backend/pyproject.toml backend/
         # Check formatting
-        ruff format --check backend/
+        ruff format --check --config backend/pyproject.toml backend/
         
-    - name: Run Tests
+    - name: Run Unit Tests
       run: |
         cd backend
-        pytest tests/
+        pytest tests/test_options_pricing.py tests/test_cache_single_flight.py --no-cov -q

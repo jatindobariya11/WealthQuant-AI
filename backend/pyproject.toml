@@ -11,9 +11,16 @@ select = [
     "I",  # isort
 ]
 ignore = [
-    "E501", # line too long
-    "F403", # star imports
+    "E501", # line too long (handled by formatter)
+    "F403", # star imports in legacy modules
     "F405", # may be undefined, or defined from star imports
+    "E402", # deliberate sys.path.insert / load_dotenv before local imports
+    "W291", # trailing whitespace inside multiline SQL / markdown strings
+    "W293", # blank-line whitespace inside multiline SQL / markdown strings
+    "F841", # unused local variables in legacy/research scripts
+    "E741", # short math/OHLC variable names (l) in indicator/audit formulas
+    "E731", # legacy lambda helper assignments
+    "F811", # legacy redefined helper in pipeline/db.py
 ]
 
 [tool.ruff.format]

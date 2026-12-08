@@ -1,6 +1,5 @@
 import numpy as np
 import pandas as pd
-
 from data_fetchers import fetch_options_chain_safe  # FIX #21
 
 

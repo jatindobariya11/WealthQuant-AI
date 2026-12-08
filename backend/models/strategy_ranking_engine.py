@@ -20,7 +20,6 @@ from enum import Enum
 
 import numpy as np
 import pandas as pd
-
 from core.options_pricing import DIV_YIELDS, LOT_SIZES, RBI_REPO_RATE, OptionType
 
 logger = logging.getLogger(__name__)
@@ -377,10 +376,13 @@ class StrategyRankingEngine:
         sharpe = float(np.clip(1.0 + edge * 1.6 + struct_bias * 0.8, -1.0, 3.8))
         sortino = sharpe * 1.25
         pf = float(np.clip(1.2 + edge * 0.9 + struct_bias * 0.4, 0.3, 3.5))
-        cost = float(sum(l.premium * 0.00025 * l.lot_size for l in legs) + 40.0)
-        slip = float(sum(l.premium * 0.005 * l.lot_size for l in legs))
+        cost = float(sum(leg.premium * 0.00025 * leg.lot_size for leg in legs) + 40.0)
+        slip = float(sum(leg.premium * 0.005 * leg.lot_size for leg in legs))
         cap_req = float(
-            max(1000.0, sum(l.premium * l.lot_size for l in legs if l.action == "BUY"))
+            max(
+                1000.0,
+                sum(leg.premium * leg.lot_size for leg in legs if leg.action == "BUY"),
+            )
         )
         liq = 0.85
         health = float(np.clip(75.0 + edge * 20.0 + struct_bias * 10.0, 30.0, 98.0))

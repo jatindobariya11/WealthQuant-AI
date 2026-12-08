@@ -40,7 +40,7 @@ def run_preflight_checks():
         with open(req_path, encoding="utf-16", errors="ignore") as f:
             try:
                 lines = f.readlines()
-            except:
+            except Exception:
                 with open(req_path, encoding="utf-8", errors="ignore") as f2:
                     lines = f2.readlines()
 

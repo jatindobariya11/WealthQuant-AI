@@ -4,7 +4,6 @@ test_failure_recovery.py — Pillar 9: Failure Recovery & CSV Fallback Tests
 
 import pytest
 from httpx import AsyncClient
-
 from pipeline.db import pipeline_db
 
 

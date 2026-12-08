@@ -3,9 +3,6 @@ import logging
 import traceback
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException
-from fastapi.concurrency import run_in_threadpool
-
 import cache
 from api.server import engines as gamma_engines
 from api.server import fetch_live_metrics
@@ -20,6 +17,8 @@ from data_fetcher import (
     get_ltp_with_fallback,
 )
 from data_fetchers import get_fii_dii_async, get_global_markets, get_india_vix
+from fastapi import APIRouter, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from institutional_detector import get_institutional_alerts
 from pipeline.prediction_store import prediction_store
 from prediction_engine import analyze_fii_trends
