@@ -520,7 +520,7 @@ export default function Pipeline() {
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "16px", fontSize: "12.5px" }}>
                 <div>Action: <strong style={{ color: "#3b82f6" }}>{reportStage.recommended_action}</strong></div>
                 <div>Entry Zone: <strong>{reportStage.entry_zone}</strong></div>
-                <div>Stop Loss: <strong style={{ color: "#ef4444" }}>{reportStage.stop_loss}</strong></div>
+                <div>Invalidation Level: <strong style={{ color: "#ef4444" }}>{reportStage.stop_loss}</strong></div>
                 <div>Targets: <strong style={{ color: "#10b981" }}>{reportStage.targets?.join(" • ")}</strong></div>
                 <div>Timeframe: <strong>{reportStage.timeframe}</strong></div>
                 <div>Sizing: <strong>{reportStage.position_sizing}</strong></div>

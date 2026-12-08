@@ -65,14 +65,24 @@ const sigColor = (signal) => {
   return { text: "#a1a1aa", bg: "rgba(161,161,170,0.1)", glow: "transparent", border: "rgba(161,161,170,0.2)" };
 };
 
-const tradeLabel = (signal) => {
-  if (!signal) return { icon: "⚪", label: "NO TRADE", sublabel: "Insufficient edge" };
+const LOW_CONFIDENCE_THRESHOLD = 0.55;
+
+const tradeLabel = (signal, confidence = 0) => {
+  if (confidence > 0 && confidence < LOW_CONFIDENCE_THRESHOLD) {
+    return {
+      icon: "🟡",
+      label: "LOW CONFIDENCE",
+      sublabel: "Model uncertainty elevated — directional bias withheld",
+      isLowConfidence: true,
+    };
+  }
+  if (!signal) return { icon: "⚪", label: "NEUTRAL / WAIT", sublabel: "Insufficient model edge", isLowConfidence: true };
   const s = signal.toUpperCase();
   if (s === "STRONG_BUY" || s === "BUY")
-    return { icon: "🟢", label: "BUY CALL", sublabel: "Long momentum detected" };
+    return { icon: "🟢", label: "MODEL: BULLISH", sublabel: "Upside momentum regime", isLowConfidence: false };
   if (s === "STRONG_SELL" || s === "SELL")
-    return { icon: "🔴", label: "BUY PUT", sublabel: "Short momentum detected" };
-  return { icon: "⚪", label: "NO TRADE", sublabel: "Market is neutral — wait" };
+    return { icon: "🔴", label: "MODEL: BEARISH", sublabel: "Downside momentum regime", isLowConfidence: false };
+  return { icon: "⚪", label: "NEUTRAL / WAIT", sublabel: "Neutral regime — awaiting edge", isLowConfidence: true };
 };
 
 /* ── Animated confidence arc ── */
@@ -291,9 +301,11 @@ export default function AIDecisionPanel({ pipelineData, symbol = "NIFTY", loadin
   const activeRegime = regime.current_regime || "TRANSITION";
   const latencies   = pipelineData?.stage_latencies || {};
 
-  /* Derived trade params */
-  const isBuy = signal.toUpperCase().includes("BUY") || signal.toUpperCase().includes("STRONG_BUY");
-  const isSell = signal.toUpperCase().includes("SELL") || signal.toUpperCase().includes("STRONG_SELL");
+  /* Derived model scenario bounds (withheld in Low Confidence state) */
+  const trade = tradeLabel(signal, confidence);
+  const isLowConfidence = trade.isLowConfidence;
+  const isBuy = !isLowConfidence && (signal.toUpperCase().includes("BUY") || signal.toUpperCase().includes("STRONG_BUY"));
+  const isSell = !isLowConfidence && (signal.toUpperCase().includes("SELL") || signal.toUpperCase().includes("STRONG_SELL"));
   const move = Math.abs(expReturn) * spotPrice;
   const target = isBuy
     ? (spotPrice + move).toFixed(0)
@@ -305,10 +317,11 @@ export default function AIDecisionPanel({ pipelineData, symbol = "NIFTY", loadin
     : isSell
       ? (spotPrice + move * 0.5).toFixed(0)
       : "—";
-  const rr = move > 0 ? `1 : ${(move / (move * 0.5)).toFixed(1)}` : "—";
+  const rr = !isLowConfidence && move > 0 ? `1 : ${(move / (move * 0.5)).toFixed(1)}` : "—";
 
-  const sc    = sigColor(signal);
-  const trade = tradeLabel(signal);
+  const sc = isLowConfidence && confidence > 0 && confidence < LOW_CONFIDENCE_THRESHOLD
+    ? { text: "#f59e0b", bg: "rgba(245,158,11,0.12)", glow: "rgba(245,158,11,0.28)", border: "rgba(245,158,11,0.35)" }
+    : sigColor(signal);
 
   /* Decision reasons (LLM or fallback) */
   const reasons = report.key_drivers?.slice(0, 5) || [
@@ -427,19 +440,29 @@ export default function AIDecisionPanel({ pipelineData, symbol = "NIFTY", loadin
           </div>
         </div>
 
-        {/* MIDDLE: Trade metrics */}
+        {/* MIDDLE: Model scenario bounds */}
         <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: "14px", minWidth: "220px" }}>
           <div style={{ fontSize: "11px", fontWeight: 700, color: "#52525b", textTransform: "uppercase", letterSpacing: "0.08em" }}>
-            Trade Parameters
+            Model Scenario Bounds
           </div>
+
+          {isLowConfidence && (
+            <div style={{
+              padding: "10px 12px", borderRadius: "10px",
+              background: "rgba(245,158,11,0.08)", border: "1px solid rgba(245,158,11,0.25)",
+              fontSize: "12px", color: "#fbbf24", lineHeight: 1.45,
+            }}>
+              <strong>Low Confidence Fallback:</strong> Model confidence ({Math.round(confidence * 100)}%) is below the {Math.round(LOW_CONFIDENCE_THRESHOLD * 100)}% threshold or regime is neutral. Directional levels are withheld.
+            </div>
+          )}
 
           {/* Metric row 1 */}
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
             <MetricChip label="Expected Move" value={move > 0 ? `+${move.toFixed(0)} pts` : "—"} color="#c4b5fd" accent />
-            <MetricChip label="Target" value={`₹${target}`} color="#10b981" />
-            <MetricChip label="Stop Loss" value={`₹${sl}`} color="#f43f5e" />
+            <MetricChip label="Projected Level" value={target === "—" ? "—" : `₹${target}`} color="#10b981" />
+            <MetricChip label="Invalidation Level" value={sl === "—" ? "—" : `₹${sl}`} color="#f43f5e" />
             <MetricChip label="Risk : Reward" value={rr} color="#f59e0b" />
-            <MetricChip label="Holding" value={holdbars} color="#a1a1aa" />
+            <MetricChip label="Horizon" value={holdbars} color="#a1a1aa" />
           </div>
 
           {/* Prob bars */}

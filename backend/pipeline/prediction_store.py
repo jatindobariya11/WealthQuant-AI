@@ -75,14 +75,9 @@ def _next_candle_close(interval: str, base_dt: datetime | None = None) -> dateti
     total_minutes = now.hour * 60 + now.minute
     current_candle_start_minutes = (total_minutes // minutes) * minutes
     next_close_minutes = current_candle_start_minutes + minutes
-    # Build the next close datetime
-    next_close = now.replace(
-        hour=next_close_minutes // 60,
-        minute=next_close_minutes % 60,
-        second=0,
-        microsecond=0,
-    )
-    return next_close
+    # Build the next close datetime (handles midnight rollover safely)
+    day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return day_start + timedelta(minutes=next_close_minutes)
 
 
 def _candle_id(interval: str, base_dt: datetime | None = None) -> str:
