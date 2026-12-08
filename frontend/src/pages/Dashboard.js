@@ -724,27 +724,28 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* WIDGET 2: TRADE SETUP */}
+        {/* WIDGET 2: MODEL SCENARIO LEVELS */}
         <div className="glass-panel" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column' }}>
-           <h3 className="brand-font" style={{ color: C.muted, fontSize: '0.9rem', marginBottom: '1.2rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Execution Setup</h3>
+           <h3 className="brand-font" style={{ color: C.muted, fontSize: '0.9rem', marginBottom: '1.2rem', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Model Scenario Levels</h3>
            {state === "NO TRADE" ? (
               <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.muted, fontSize: '0.9rem', fontWeight: 600, textAlign: 'center', flexDirection: 'column', gap: '8px' }}>
-                <span style={{ fontSize: '1.5rem' }}>🚫</span>
-                No Valid Trade Setup
+                <span style={{ fontSize: '1.5rem' }}>🟡</span>
+                Low Confidence / Neutral State
+                <span style={{ fontSize: '0.75rem', fontWeight: 400 }}>Directional levels withheld until confidence threshold is met.</span>
               </div>
            ) : state !== "EXECUTE" ? (
               <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: '1rem' }}>
-                 <StatBlock label="Estimated Move" value={data.estimated_move || (isBuy ? "Potential bullish breakout" : "Potential bearish breakdown")} color={isBuy ? C.green : C.red} />
-                 <StatBlock label="Next Trigger" value={data.next_trigger || "Waiting for signal"} color={C.yellow} />
+                 <StatBlock label="Estimated Move" value={data.estimated_move || (isBuy ? "Potential bullish regime" : "Potential bearish regime")} color={isBuy ? C.green : C.red} />
+                 <StatBlock label="Next Trigger" value={data.next_trigger || "Awaiting regime confirmation"} color={C.yellow} />
                  <div style={{ fontSize: '0.8rem', color: C.muted, marginTop: '8px' }}>
-                   Awaiting confirmation. Execution targets are hidden until state is EXECUTE.
+                   Low confidence / awaiting confirmation. Scenario levels are withheld until threshold is met.
                  </div>
               </div>
            ) : (
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', flex: 1 }}>
-                <StatBlock label="Entry Price" value={`₹${ee.entry?.toLocaleString() ?? '-'}`} />
-                <StatBlock label="Stop Loss" value={`₹${ee.stop_loss?.toLocaleString() ?? '-'}`} color={C.red} />
-                <StatBlock label="Target 1" value={`₹${ee.target1?.toLocaleString() ?? '-'}`} color={C.green} />
+                <StatBlock label="Reference Price" value={`₹${ee.entry?.toLocaleString() ?? '-'}`} />
+                <StatBlock label="Invalidation Level" value={`₹${ee.stop_loss?.toLocaleString() ?? '-'}`} color={C.red} />
+                <StatBlock label="Projected Level 1" value={`₹${ee.target1?.toLocaleString() ?? '-'}`} color={C.green} />
                 <StatBlock label="Risk/Reward" value={ee.rr ? `1 : ${ee.rr}` : '—'} color={ee.rr > 1 ? C.green : C.yellow} />
               </div>
            )}

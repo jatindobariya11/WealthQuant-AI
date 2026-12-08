@@ -226,7 +226,7 @@ export default function StockDetail() {
           ) : (
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
               <StatBlock label="Entry" value={`₹${ee.entry?.toLocaleString() ?? "—"}`} />
-              <StatBlock label="Stop Loss" value={`₹${ee.stop_loss?.toLocaleString() ?? "—"}`} color={C.red} />
+              <StatBlock label="Invalidation Level" value={`₹${ee.stop_loss?.toLocaleString() ?? "—"}`} color={C.red} />
               <StatBlock label="Target 1" value={`₹${ee.target1?.toLocaleString() ?? "—"}`} color={C.green} />
               <StatBlock label="R:R" value={ee.rr ? `1 : ${ee.rr}` : "—"} color={ee.rr > 1 ? C.green : C.yellow} />
             </div>
