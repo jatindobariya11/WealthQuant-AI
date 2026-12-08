@@ -1,12 +1,25 @@
 # WealthQuant
 
+![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.135-009688?logo=fastapi&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)
+![Status](https://img.shields.io/badge/Status-Research%20Prototype-f59e0b)
+
 ## AI Market Intelligence Platform for Indian Stock Indices
 
-Designed and built by **Jatin Dobariya**, an AI Product Designer with 8+ years of experience creating enterprise SaaS, CRM, and AI-powered digital products.
+Designed and built by **Jatin Dobariya**, an AI Product Designer with 9+ years of experience creating enterprise SaaS, CRM, and AI-powered digital products.
 
 WealthQuant is an AI-powered market intelligence platform for **NSE indices (NIFTY 50, BANKNIFTY, and FINNIFTY)**. It combines real-time market data, options analytics, AI-assisted probability forecasting, explainable AI, and quantitative research into a unified platform for data-driven market analysis.
 
 > **Disclaimer:** Not investment advice — research prototype only. WealthQuant is a research and analytics platform, not an automated trading system, and users remain solely responsible for their own investment decisions.
+
+## Design Decisions
+
+- **Trust Signals & Explainability:** Every model output pairs directional probability with market regime context and feature attribution rather than presenting opaque black-box scores.
+- **Strict LLM Isolation:** The local Ollama LLM explains quantitative outputs in plain language and is architecturally prevented from modifying probabilities, prices, or risk metrics.
+- **No Synthetic Market Data:** Data fetchers enforce real-market provenance; stale or unavailable feeds surface explicit degraded states rather than fabricating candles.
+- **Progressive Disclosure:** High-density F&O metrics (GEX, OI walls, IV skew, FII/DII flow) are layered with fast-signal endpoints and live WebSocket updates to keep the interface responsive.
 
 ---
 
@@ -274,7 +287,7 @@ npm start
 
 ## Jatin Dobariya
 
-**AI Product Designer | 8+ Years | Enterprise SaaS & AI Interfaces | Creator of WealthQuant**
+**AI Product Designer | 9+ Years | Enterprise SaaS & AI Interfaces | Creator of WealthQuant**
 
 ### Certifications
 
