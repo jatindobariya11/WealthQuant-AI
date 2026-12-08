@@ -101,6 +101,16 @@ export default function App() {
             </Routes>
           </Suspense>
         </div>
+        <footer style={{
+          borderTop: "1px solid rgba(255,255,255,0.08)",
+          padding: "12px 24px",
+          textAlign: "center",
+          fontSize: "0.75rem",
+          color: "#71717a",
+          background: "#050505",
+        }}>
+          Research prototype only — not investment advice or an automated trading system. All analytics are for informational and educational purposes.
+        </footer>
       </BrowserRouter>
     </ErrorBoundary>
   );
