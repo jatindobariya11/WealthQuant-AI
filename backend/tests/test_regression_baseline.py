@@ -6,7 +6,6 @@ import json
 import os
 
 import pytest
-
 from pipeline.orchestrator import PipelineOrchestrator
 
 BASELINES_DIR = os.path.join(os.path.dirname(__file__), "baselines")

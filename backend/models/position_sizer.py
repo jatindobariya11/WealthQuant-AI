@@ -16,7 +16,6 @@ import logging
 from dataclasses import dataclass
 
 import numpy as np
-
 from models.strategy_ranking_engine import (
     MarketRegime,
     RankedStrategyPayload,

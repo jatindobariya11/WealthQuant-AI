@@ -40,10 +40,9 @@ def _get_contributors():
 
 from datetime import datetime
 
+import cache as C
 import numpy as np
 import pandas as pd
-
-import cache as C
 import yfinance as yf
 from base_indicators import (
     build_chart_records,

@@ -9,7 +9,6 @@ import logging
 
 import numpy as np
 import pandas as pd
-
 from backtest_runner import EnrichedTrade
 
 logger = logging.getLogger("backtest.analyzer")

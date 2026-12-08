@@ -11,10 +11,10 @@ from datetime import datetime
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
 
 # Corrected imports for active codebase hierarchy
 from gamma_squeeze_engine import GammaSqueezeEngine
+from pydantic import BaseModel
 from signals.breakout_router import BreakoutRouter
 from signals.live_chain_monitor import NSEChainFetcher
 
@@ -51,7 +51,6 @@ def fetch_live_metrics(
     symbol_upper: str, default_spot: float, raise_error: bool = True
 ):
     import pandas as pd
-
     import yfinance as yf
     from institutional_detector import YF_LOCK, _to_yf_symbol
 

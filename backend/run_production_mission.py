@@ -37,7 +37,7 @@ def is_port_open(port):
         try:
             s.connect(("127.0.0.1", port))
             return True
-        except:
+        except Exception:
             return False
 
 
@@ -267,7 +267,7 @@ async def run_mission():
                         t_cnt = await conn.fetchval(
                             f"SELECT COUNT(*) FROM {ot} WHERE timestamp >= CURRENT_DATE"
                         )
-                    except:
+                    except Exception:
                         pass
                     report_lines.append(
                         f"- `{ot}`: {cnt:,} total rows ({t_cnt:,} added today)"

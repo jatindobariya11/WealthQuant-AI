@@ -6,12 +6,12 @@ Bridges existing data fetchers into the normalized MarketSnapshot format.
 import logging
 from datetime import datetime
 
-import numpy as np
-import pandas as pd
-
 import data_fetcher
 import data_fetchers
+import numpy as np
+import pandas as pd
 from constants import SECTOR_MAP
+
 from pipeline.base import MarketSnapshot, PipelineStage, TickEvent
 from pipeline.config import HAWKES_CONFIG
 

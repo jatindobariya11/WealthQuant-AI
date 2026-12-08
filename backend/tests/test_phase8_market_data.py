@@ -2,7 +2,6 @@ import sys
 
 sys.path.insert(0, "F:/ai-stock-platform/backend")
 import pandas as pd
-
 from data_fetchers import get_ltp_with_fallback
 from fetchers.yfinance import fetch_ohlc_and_indicators as yf_fetch_ohlc
 

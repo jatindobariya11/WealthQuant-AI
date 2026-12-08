@@ -12,13 +12,12 @@ import os
 import time
 from unittest.mock import patch
 
+import fetchers.utils as utils
 import jwt
 import pandas as pd
 import pytest
 import websockets
 from dotenv import dotenv_values
-
-import fetchers.utils as utils
 from fetchers.market import get_fii_dii
 from fetchers.sentiment import get_global_markets
 from fetchers.yfinance import _fetch_historical_fallback, fetch_ohlc_and_indicators

@@ -14,7 +14,6 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import pandas as pd
-
 from core.shared_features import compute_atr
 from pipeline.backtest_engine import calculate_indian_transaction_cost
 

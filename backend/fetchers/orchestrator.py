@@ -5,12 +5,11 @@ from datetime import datetime
 
 logger = logging.getLogger("fetchers.orchestrator")
 
+import cache as C
+import cache as _cache
 import numpy as np
 import pandas as pd
 import requests
-
-import cache as C
-import cache as _cache
 import yfinance as yf
 from base_indicators import safe
 from core.shared_features import *

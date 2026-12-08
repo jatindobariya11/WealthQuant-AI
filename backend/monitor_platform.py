@@ -34,7 +34,7 @@ def is_port_open(port):
         try:
             s.connect(("127.0.0.1", port))
             return True
-        except:
+        except Exception:
             return False
 
 
@@ -64,7 +64,7 @@ def clean_stale_pid():
             logger.error(f"Error checking PID file: {e}. Removing file.")
             try:
                 pid_file.unlink()
-            except:
+            except Exception:
                 pass
     return False
 
@@ -113,7 +113,7 @@ def main_loop():
                     )
                     try:
                         ollama_proc.terminate()
-                    except:
+                    except Exception:
                         pass
                 logger.info("Launching Mock Ollama Server (Qwen)...")
                 ollama_proc = subprocess.Popen(
@@ -130,7 +130,7 @@ def main_loop():
                     )
                     try:
                         api_proc.terminate()
-                    except:
+                    except Exception:
                         pass
                 logger.info("Launching FastAPI Backend...")
                 api_proc = subprocess.Popen(
@@ -154,7 +154,7 @@ def main_loop():
                     logger.warning("React process exited or port closed. Restarting...")
                     try:
                         react_proc.terminate()
-                    except:
+                    except Exception:
                         pass
                 logger.info("Launching React Frontend...")
                 react_proc = subprocess.Popen(

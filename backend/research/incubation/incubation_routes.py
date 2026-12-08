@@ -8,9 +8,8 @@ Mounts at /api/incubation/* — completely isolated from production prediction e
 """
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException
-from pydantic import BaseModel
-
 from pipeline.db import pipeline_db
+from pydantic import BaseModel
 
 from .incubation_db import IncubationDB
 from .incubation_engine import IncubationEngine

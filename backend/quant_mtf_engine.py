@@ -3,7 +3,6 @@ from datetime import datetime
 
 import numpy as np
 import pandas as pd
-
 import yfinance as yf
 from base_indicators import calc_atr_raw, calc_rsi, calc_vwap, horizon_return, safe
 from constants import SYM_MAP
@@ -57,7 +56,7 @@ def fetch_weekly_from_daily(df_1d, ema_len=50):
         )
         wk["EMA"] = ema_s(wk["Close"], ema_len)
         return wk if len(wk) > ema_len + 2 else None
-    except:
+    except Exception:
         return None
 
 
@@ -266,7 +265,7 @@ def scan_with_quant_engine(symbols, ema_len=50, rsi_len=14, rr=2.0):
                         "ret_1y": safe(r["returns"]["1y"], 4),
                     }
                 )
-        except:
+        except Exception:
             pass
         time.sleep(0.3)
     if not results:

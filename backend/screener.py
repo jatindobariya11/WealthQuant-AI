@@ -9,9 +9,8 @@ Reliability: Per-stock fallback if batch extraction fails for individual
 tickers. Error logging for every failure instead of silent swallowing.
 """
 
-import pandas as pd
-
 import cache as C
+import pandas as pd
 import yfinance as yf
 from base_indicators import (
     calc_adx,

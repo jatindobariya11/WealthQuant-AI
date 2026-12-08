@@ -212,8 +212,8 @@ _state = _SchedulerState()
 async def _ingest_ohlcv(symbol: str, interval: str) -> int:
     """Download latest OHLCV candles via yfinance and UPSERT into ohlcv_history."""
     import pandas as pd
-
     import yfinance as yf
+
     from pipeline.db import pipeline_db
 
     yf_map = {
@@ -989,6 +989,7 @@ async def run_recorder_cycle():
     import time
 
     from data_fetcher import fetch_market_snapshot
+
     from pipeline.db import pipeline_db
 
     t0 = time.time()
