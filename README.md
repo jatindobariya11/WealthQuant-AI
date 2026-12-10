@@ -6,6 +6,8 @@
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)
 ![Status](https://img.shields.io/badge/Status-Research%20Prototype-f59e0b)
 
+https://github.com/user-attachments/assets/4602057b-9ab9-4475-a8a5-8c4e5edfd014
+
 ## AI Market Intelligence Platform for Indian Stock Indices
 
 Designed and built by **Jatin Dobariya**, an AI Product Designer with 9+ years of experience creating enterprise SaaS, CRM, and AI-powered digital products.
