@@ -33,7 +33,7 @@ peewee==4.0.4
 platformdirs==4.9.4
 propcache==0.4.1
 protobuf==5.29.6
-psycopg2
+psycopg2-binary
 pycparser==3.0
 pydantic==2.12.5
 pydantic_core==2.41.5
@@ -53,4 +53,4 @@ uvicorn==0.43.0
 websockets==16.0
 yarl==1.23.0
 yfinance==1.2.0
-﻿aiohappyeyeballs==2.6.1
+aiohappyeyeballs==2.6.1
