@@ -30,6 +30,9 @@ jobs:
         # Check formatting
         ruff format --check --config backend/pyproject.toml backend/
         
+    - name: Prepare Environment File
+      run: cp -n backend/.env.example backend/.env || true
+
     - name: Run Unit Tests
       run: |
         cd backend

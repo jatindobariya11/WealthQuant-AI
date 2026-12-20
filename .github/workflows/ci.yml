@@ -64,6 +64,10 @@ jobs:
           pip install mypy
           mypy core/security.py core/schemas.py --ignore-missing-imports || true
 
+      - name: Prepare Environment File
+        working-directory: ./backend
+        run: cp -n .env.example .env || true
+
       - name: Run Pytest with Coverage
         working-directory: ./backend
         run: |
