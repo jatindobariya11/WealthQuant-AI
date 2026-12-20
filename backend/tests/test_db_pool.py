@@ -7,6 +7,8 @@ import asyncio
 import pytest
 from pipeline.db import pipeline_db
 
+pytestmark = pytest.mark.integration
+
 
 @pytest.mark.asyncio
 async def test_db_pool_connectivity():

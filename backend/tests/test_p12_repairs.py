@@ -114,6 +114,7 @@ def test_global_markets_graceful_degradation_on_failure():
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_websocket_missing_token_rejected():
     """Verify unauthenticated WebSocket connection is closed with WS_1008_POLICY_VIOLATION."""
@@ -124,6 +125,7 @@ async def test_websocket_missing_token_rejected():
     assert "403" in str(exc.value) or "1008" in str(exc.value)
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_websocket_invalid_token_rejected():
     """Verify WebSocket connection with malformed token is rejected."""
@@ -134,6 +136,7 @@ async def test_websocket_invalid_token_rejected():
     assert "403" in str(exc.value) or "1008" in str(exc.value)
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_websocket_expired_token_rejected():
     """Verify WebSocket connection with expired JWT is rejected."""
@@ -147,6 +150,7 @@ async def test_websocket_expired_token_rejected():
     assert "403" in str(exc.value) or "1008" in str(exc.value)
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_websocket_valid_token_receives_data():
     """Verify authenticated WebSocket client receives sanitized genuine quote data."""
@@ -165,6 +169,7 @@ async def test_websocket_valid_token_receives_data():
             assert msg["ltp"] > 0
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_websocket_invalid_symbol_handling():
     """Verify malformed symbol sends error message and cleanly terminates."""
