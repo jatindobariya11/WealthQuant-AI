@@ -53,6 +53,7 @@ async def test_db_concurrent_requests_no_crash(client):
 
 
 # ─── FIX-006-C: Cache miss → pipeline executes fresh ─────────────────────────
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_prediction_cache_miss_triggers_fresh_run(client):
     """After cache is cleared, system should still return a valid response."""
@@ -84,6 +85,7 @@ def test_scheduler_status_resilience_on_exception():
 
 
 # ─── FIX-006-F: WebSocket disconnect cleanup (mock) ──────────────────────────
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_ws_disconnect_no_exception(client):
     """Abrupt WS close (no token) must not leave server in broken state."""

@@ -36,6 +36,7 @@ async def test_dashboard_nifty_schema(async_client: AsyncClient):
     assert "prediction_state" in pred or "state" in pred
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_pipeline_nifty_run(async_client: AsyncClient):
     """Verify /api/pipeline/NIFTY pipeline run returns probability distribution."""
@@ -53,6 +54,7 @@ async def test_pipeline_nifty_run(async_client: AsyncClient):
     assert abs(total_p - 1.0) < 0.01
 
 
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_db_health_endpoint(async_client: AsyncClient):
     """Verify /api/pipeline/db-health returns 25 tables and health metric."""
