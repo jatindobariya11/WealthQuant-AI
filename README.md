@@ -147,20 +147,31 @@ while maintaining clarity and usability.
 
 # 🏗 Architecture
 
+> See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the complete system audit, 10-stage pipeline breakdown, WebSocket sequence diagram, and module inventory.
+
+### Product Flow
+
+```mermaid
+flowchart LR
+    User(["User"]) --> Nav["React SPA (Dashboard / Screener / Stock / Pipeline / Explainability)"]
+    Nav --> Fast["Fast Signal & Live WebSocket"]
+    Nav --> Pipe["10-Stage Quant & F&O Pipeline"]
+    Pipe --> Guard{"Confidence >= 55%?"}
+    Guard -- Yes --> Signal["Model Scenario + LLM Explanation"]
+    Guard -- No --> LowConf["Low-Confidence Fallback State"]
 ```
-React Frontend
-        │
-        ▼
-FastAPI Backend
-        │
-        ▼
-Analytics Pipeline
-        │
-        ▼
-AI Models
-        │
-        ▼
-PostgreSQL Database
+
+### System Architecture
+
+```mermaid
+flowchart TD
+    UI["React 19 Frontend (TVChart, AIDecisionPanel, BayesianDistribution)"] -- "HTTP / WS" --> API["FastAPI Gateway (SafeJSONResponse, JWT, Rate Limiter)"]
+    API --> Cache["PredictionStore & Single-Flight Cache"]
+    API --> Fetch["Market Data Orchestrator (NSE, yfinance, Breeze, TrueData)"]
+    API --> Quant["10-Stage Pipeline (Hawkes, Kalman, Particle, HMM, XGBoost, Bayesian Fusion)"]
+    API --> FO["F&O Engines (GEX Gamma Squeeze, Institutional Flow, Signal Desk)"]
+    Quant --> PG[("PostgreSQL 17 (40+ Tables)")]
+    Quant -. "Read-only narrative" .-> LLM["Local Ollama (qwen2.5:3b)"]
 ```
 
 ---
@@ -253,6 +264,8 @@ PostgreSQL Database
 ```
 backend/
 frontend/
+ARCHITECTURE.md
+LICENSE
 README.md
 .gitignore
 ```
