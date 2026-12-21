@@ -1,6 +1,5 @@
 # WealthQuant — Product & System Architecture
-
-> **Scope:** Deep-audited architecture of `jatindobariya11/WealthQuant-AI` (`277` tracked files across `backend/`, `frontend/`, and `.github/`).  
+ 
 > **Disclaimer:** WealthQuant is a quantitative research and market intelligence prototype, not an automated trading or investment-advisory system.
 
 ---
