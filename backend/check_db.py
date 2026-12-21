@@ -1,12 +1,17 @@
+import os
+
 import psycopg2
+from dotenv import load_dotenv
+
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 try:
     conn = psycopg2.connect(
-        host="127.0.0.1",
-        port=5432,
-        database="wealthquant",
-        user="wealthquant",
-        password="wealthquant",
+        host=os.getenv("PG_HOST", "127.0.0.1"),
+        port=int(os.getenv("PG_PORT", "5432")),
+        database=os.getenv("PG_DATABASE", "wealthquant"),
+        user=os.getenv("PG_USER", "wealthquant"),
+        password=os.getenv("PG_PASSWORD", ""),
     )
     cur = conn.cursor()
 

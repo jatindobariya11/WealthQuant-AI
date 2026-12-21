@@ -16,7 +16,7 @@ def test_scheduler_status():
 
 def test_recorder_latencies_bounded_deque():
     """Verify scheduler latency tracking uses a bounded deque (maxlen=1000)."""
-    state = wq_scheduler._state
+    state = wq_scheduler.state
     assert hasattr(state, "recorder_latencies")
 
     # Append 1,500 test latency numbers

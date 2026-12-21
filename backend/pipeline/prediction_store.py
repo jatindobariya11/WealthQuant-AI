@@ -282,6 +282,17 @@ class PredictionStore:
                 return True
         return False
 
+    def clear(
+        self,
+        symbol: str,
+        interval: str = "5m",
+        namespace: str = "default",
+    ) -> bool:
+        """Clear/expire a cached prediction entry for (symbol, interval, namespace)."""
+        return self.expire_immediately(
+            symbol, interval=interval, reason="CACHE_CLEAR", namespace=namespace
+        )
+
     def stats(self) -> dict:
         """Return store health statistics."""
         with self._lock:
